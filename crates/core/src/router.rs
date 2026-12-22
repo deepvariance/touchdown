@@ -43,6 +43,8 @@ pub struct Router {
     /// Replaces the TensorFactory address in tests.
     test: Option<Provider>,
     spent: Mutex<f64>,
+    /// Held while the user is asked about the spending limit.
+    pub(crate) limit: Mutex<()>,
 }
 
 impl Router {
@@ -54,6 +56,7 @@ impl Router {
             others: Default::default(),
             test: None,
             spent: Mutex::new(0.0),
+            limit: Mutex::default(),
         }
     }
 

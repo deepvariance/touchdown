@@ -2140,6 +2140,31 @@ mod tests {
     }
 
     #[test]
+    fn asking_about_the_spending_limit_does_not_freeze_the_window() {
+        let mut b = Bed::sized("limit", vec![Reply::text("Hello.")], Mode::Auto, None, (110, 30));
+        b.app.router.config.write().unwrap().spend_limit_usd = 0.5;
+        b.app.router.charge(1.0);
+        b.app.playing = true;
+        b.write("hi");
+        b.key(KeyCode::Enter);
+        let end = Instant::now() + Duration::from_secs(10);
+        while b.app.asking.is_empty() {
+            assert!(Instant::now() < end);
+            if let Ok(m) = b.rx.recv_timeout(Duration::from_millis(50)) {
+                b.app.handle(m);
+            }
+        }
+        // The question must not hold on to the settings, because drawing needs them.
+        assert!(b.app.router.config.try_read().is_ok());
+        b.app.draw();
+        assert!(b.see().contains("Continue?"));
+        b.app.asking[0].since = Instant::now() - Duration::from_secs(1);
+        b.key(KeyCode::Char('y'));
+        b.until(|a| a.busy.is_none());
+        assert!(b.see().contains("Hello."));
+    }
+
+    #[test]
     fn a_step_never_hides_what_it_is_about() {
         let l = step("create", "image fox.png", &"/long/path".repeat(20), 60);
         assert!(l.contains("image fox.png") && width(&l) <= 60, "{l}");

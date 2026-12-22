@@ -530,8 +530,11 @@ impl Agent {
     }
 
     fn guard_spending(&mut self) -> Result<()> {
-        let mut config = self.tools.router.config.write().unwrap();
-        let (spent, limit) = (self.tools.router.spent(), config.spend_limit_usd);
+        let router = &self.tools.router;
+        // Agents that work side by side wait here, so the user is asked once. The settings stay free
+        // meanwhile, because the window reads them to draw the question.
+        let _one = router.limit.lock().unwrap();
+        let (spent, limit) = (router.spent(), router.config.read().unwrap().spend_limit_usd);
         if spent < limit {
             return Ok(());
         }
@@ -545,7 +548,7 @@ impl Agent {
         match self.tools.ui.ask(&q) {
             crate::Answer::No(_) => Err(format!("Stopped at your spending limit of {}.", d(limit))),
             _ => {
-                config.spend_limit_usd = spent + limit.max(0.01);
+                router.config.write().unwrap().spend_limit_usd = spent + limit.max(0.01);
                 Ok(())
             }
         }
