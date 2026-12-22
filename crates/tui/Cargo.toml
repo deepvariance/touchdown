@@ -17,4 +17,4 @@ serde_json.workspace = true
 unicode-width.workspace = true
 
 [dev-dependencies]
-vt100 = "0.16"
+vt100 = "0.18"
