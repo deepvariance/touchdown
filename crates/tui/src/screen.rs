@@ -210,6 +210,12 @@ impl<W: Write> Screen<W> {
     }
 }
 
+/// Window sizes for the test terminal, which cannot be empty.
+#[cfg(test)]
+pub(crate) fn size(n: u16) -> std::num::NonZero<u16> {
+    std::num::NonZero::new(n).unwrap()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -225,7 +231,7 @@ mod tests {
 
     #[test]
     fn input_stays_at_the_bottom_and_the_rest_scrolls() {
-        let mut t = vt100::Parser::new(8, 30, 0);
+        let mut t = vt100::Parser::new(size(8), size(30), 0);
         t.process(b"old text");
         let mut s = Screen::new(Vec::new(), (30, 8));
         s.draw(&["LOGO".into()], &[], &footer("a"), (1, 3));
@@ -256,12 +262,12 @@ mod tests {
 
     #[test]
     fn everything_follows_the_window() {
-        let mut t = vt100::Parser::new(10, 40, 0);
+        let mut t = vt100::Parser::new(size(10), size(40), 0);
         let mut s = Screen::new(Vec::new(), (40, 10));
         s.text("• ", "one two three four five six seven");
         for (cols, rows) in [(40, 10), (24, 6), (60, 20), (21, 4)] {
             s.resize(cols, rows);
-            t.screen_mut().set_size(rows, cols);
+            t.screen_mut().set_size(size(rows), size(cols));
             s.draw(&[], &[], &footer("hi"), (1, 4));
             let c = see(&mut s, &mut t);
             assert!(c.ends_with("---\n> hi"), "{c}");
@@ -282,7 +288,7 @@ mod tests {
         s.mark_to((0, 6));
         assert_eq!(s.marked_text().unwrap(), "big world\nsec");
         s.draw(&[], &[], &footer(""), (1, 2));
-        let mut t = vt100::Parser::new(6, 30, 0);
+        let mut t = vt100::Parser::new(size(6), size(30), 0);
         t.process(&s.out);
         let marked = |r, c| t.screen().cell(r, c).unwrap().inverse();
         assert_eq!((marked(0, 5), marked(0, 6), marked(1, 2), marked(1, 3)), (false, true, true, false));

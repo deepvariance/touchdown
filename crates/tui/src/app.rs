@@ -1452,6 +1452,7 @@ fn count(n: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::screen::size;
     use serde_json::json;
     use std::sync::Mutex;
     use touchdown_core::{Config, Home};
@@ -1493,7 +1494,8 @@ mod tests {
             o.mode = mode;
             let mut app = App::new(out.clone(), (70, 30), router, o, tx);
             app.start(None);
-            let mut b = Bed { app, rx, out, term: vt100::Parser::new(30, 70, 500), dir, _fake: fake };
+            let mut b =
+                Bed { app, rx, out, term: vt100::Parser::new(size(30), size(70), 500), dir, _fake: fake };
             b.until(|a| a.ready.is_some());
             b
         }
@@ -1625,7 +1627,7 @@ mod tests {
         assert!(s.contains("• Create image cat.png  cat.png, $0.003"), "{s}");
         assert_eq!(s.matches('▀').count(), 28 * 14, "{s}");
         b.app.handle(Msg::Term(Term::Resize(40, 16)));
-        b.term.screen_mut().set_size(16, 40);
+        b.term.screen_mut().set_size(size(16), size(40));
         b.app.draw();
         assert_eq!(b.see().matches('▀').count(), 16 * 8);
         b.app.leave();
