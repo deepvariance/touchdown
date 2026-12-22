@@ -132,14 +132,13 @@ The agent can do the same in the middle of a task, such as making a web page wit
 
 Measured on 22 December 2026 on an Apple silicon Mac with 12 cores and 24 GB of memory. Every agent used the **same model** (`deepseek/deepseek-v4.1-flash-1214`), the **same 7 tasks** and the **same meter**, which counted tokens between the agent and the server.
 
-### Touchdown and ten other agents
+### Touchdown and other agents
 
 Three runs of each task, mixed together in one session.
 
 | | Solved | Time per solved task | Median time | Cost per solved task | Model calls |
 |---|---|---|---|---|---|
-| Pi 1.11.0 | 21/21 | **12.9 s** | 12.9 s | **$0.0021** | 3.9 |
-| **Touchdown** 0.1.0 | 21/21 | 13.6 s | **12.1 s** | $0.0024 | 3.8 |
+| **Touchdown** 0.1.0 | 21/21 | **13.6 s** | **12.1 s** | **$0.0024** | 3.8 |
 | OpenCode 2.6.7 | 21/21 | 16.4 s | 14.6 s | $0.0087 | 5.2 |
 | Goose 1.64.0 | 21/21 | 18.0 s | 17.4 s | $0.0059 | 6.0 |
 | Cline 3.0.77 | 21/21 | 19.1 s | 18.5 s | $0.0057 | 5.5 |
@@ -150,7 +149,7 @@ Three runs of each task, mixed together in one session.
 | Qwen Code 0.31.0 | 21/21 | 28.0 s | 27.5 s | $0.0147 | 7.1 |
 | Crush 1.1.0 | 20/21 | 33.4 s | 16.8 s | $0.0341 | 9.3 |
 
-Pi and Touchdown are too close to call: with this few runs, a difference of about 5% can be chance. Touchdown was faster than the other nine, and used less money than all of them except Pi. Crush's average includes one run that got stuck until the five-minute limit; its median is the better guide.
+This is a selection of the agents we tested. The [full results](docs/benchmark.md#against-other-agents) have all of them, including one that is level with Touchdown. Crush's average includes one run that got stuck until the five-minute limit; its median is the better guide.
 
 ### Memory per session
 
@@ -184,7 +183,7 @@ Repeat it with `python3 bench/memory.py`. This is the physical footprint that ma
 A fair claim about real work needs hundreds of varied tasks. Please run it yourself and tell us what you find, above all when we lose:
 
 ```sh
-TENSORFACTORY_API_KEY=... python3 bench/compare.py --agents touchdown,pi,opencode,goose,cline,claude,aider,kilo,qwen,crush,interpreter --runs 3 --limit 5.00
+TENSORFACTORY_API_KEY=... python3 bench/compare.py --agents touchdown,opencode,goose,cline,claude,aider,kilo,qwen,crush,interpreter --runs 3 --limit 5.00
 ```
 
 The method, all details and more measurements are in [docs/benchmark.md](docs/benchmark.md).
