@@ -5,6 +5,8 @@ use crate::picture::Picture;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, mpsc};
 use touchdown_core::connect::{self, Connected, Login};
+use touchdown_core::ideas::{Facts, Idea};
+use touchdown_core::results::Checked;
 use touchdown_core::session::{Saved, Session};
 use touchdown_core::trust::{Trust, project_extras};
 use touchdown_core::ui::Status;
@@ -18,7 +20,12 @@ pub enum Msg {
     Ready(Ready),
     /// The picture that a tool made, already small.
     Picture(u64, Picture),
-    Done(Result<Outcome, String>),
+    /// The end of a turn, and the files that it changed.
+    Done(Result<Outcome, String>, Vec<String>),
+    /// What to offer on the start screen, and the last test result if it still holds.
+    Ideas(Vec<Idea>, Option<Checked>),
+    /// The tests ran because the user asked for it.
+    Tested(bool, Vec<Idea>),
     /// Something short to show, or an error.
     Say(Result<String, String>),
     /// A sign-in ended: the provider's id, what came of it, and the agent with its new tools.
@@ -44,6 +51,8 @@ pub struct Ready {
 pub enum Job {
     Turn(String),
     Model(String),
+    /// Runs the project's own tests.
+    Check,
     Undo,
     Clear,
     Shorten,
@@ -128,6 +137,22 @@ fn ready(a: &Agent) -> Ready {
     }
 }
 
+fn facts(a: &Agent) -> Facts {
+    let brain = a.tools.brain.lock().unwrap();
+    let mut old = Session::list(brain.dir());
+    old.retain(|s| s.id != a.session_id());
+    Facts::new(a.root(), &brain, a.tools.check.clone(), &old)
+}
+
+/// Works out what to suggest. Git may take a moment in a big project, so nobody waits for it.
+fn offer(a: &Agent, tx: &mpsc::Sender<Msg>) {
+    let (f, tx) = (facts(a), tx.clone());
+    std::thread::spawn(move || {
+        let ideas = f.ideas();
+        let _ = tx.send(Msg::Ideas(ideas, f.last.filter(|_| !f.stale)));
+    });
+}
+
 pub fn spawn(router: Arc<Router>, o: Options, cancel: Cancel, tx: mpsc::Sender<Msg>) -> mpsc::Sender<Job> {
     let (jobs, rx) = mpsc::channel();
     std::thread::spawn(move || {
@@ -141,6 +166,7 @@ pub fn spawn(router: Arc<Router>, o: Options, cancel: Cancel, tx: mpsc::Sender<M
             }
         };
         let _ = tx.send(Msg::Ready(ready(&agent)));
+        offer(&agent, &tx);
         for job in rx {
             let answer = match job {
                 Job::Turn(text) => {
@@ -155,7 +181,7 @@ pub fn spawn(router: Arc<Router>, o: Options, cancel: Cancel, tx: mpsc::Sender<M
                         let _ = tx.send(Msg::Agent(Event::Steered(late.join("\n"))));
                         r = agent.turn(&late.join("\n"));
                     }
-                    Msg::Done(r)
+                    Msg::Done(r, agent.changed.clone())
                 }
                 Job::Model(m) => {
                     let old = std::mem::replace(&mut agent.choice, m);
@@ -210,10 +236,16 @@ pub fn spawn(router: Arc<Router>, o: Options, cancel: Cancel, tx: mpsc::Sender<M
                     }
                     Msg::Connected(l.id, r, fresh)
                 }
+                Job::Check => {
+                    let ok = agent.tools.run_check().is_some_and(|r| r.0);
+                    let _ = agent.tools.brain.lock().unwrap().refresh();
+                    Msg::Tested(ok, facts(&agent).ideas())
+                }
                 Job::Undo => Msg::Say(agent.undo()),
                 Job::Clear => match agent.clear() {
                     Ok(()) => {
                         let _ = tx.send(Msg::Agent(Event::Status(agent.status())));
+                        offer(&agent, &tx);
                         Msg::Cleared
                     }
                     Err(e) => Msg::Say(Err(e)),

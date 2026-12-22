@@ -1,6 +1,6 @@
 //! The whole window: the conversation above, the input below. Everything is laid out again when the size changes.
 
-use crate::style::{cut, fit, width, wrap};
+use crate::style::{cut, dim, fit, width, wrap};
 use std::io::Write;
 
 /// Own page, no automatic line breaks, and the mouse for scrolling and copying.
@@ -20,8 +20,12 @@ type Spot = (usize, usize);
 
 pub struct Screen<W: Write> {
     out: W,
+    /// Columns of the conversation, without the panel.
     pub cols: usize,
     pub rows: usize,
+    /// Columns of the whole window, and of the panel at its right; 0 without one.
+    pub full: usize,
+    pub side: usize,
     log: Vec<Part>,
     /// Lines in `log`.
     count: usize,
@@ -29,6 +33,8 @@ pub struct Screen<W: Write> {
     pub up: usize,
     /// What the terminal shows now; empty when unknown.
     frame: Vec<String>,
+    /// The same without the panel, for copying.
+    page: Vec<String>,
     cursor: Spot,
     entered: bool,
     /// Text marked with the mouse: where it began and where it ends, as row and column.
@@ -41,10 +47,13 @@ impl<W: Write> Screen<W> {
             out,
             cols: cols.max(20) as usize,
             rows: rows.max(3) as usize,
+            full: cols.max(20) as usize,
+            side: 0,
             log: vec![],
             count: 0,
             up: 0,
             frame: vec![],
+            page: vec![],
             cursor: (0, 0),
             entered: false,
             mark: None,
@@ -72,8 +81,11 @@ impl<W: Write> Screen<W> {
         });
     }
 
+    /// One empty line, unless there is one already.
     pub fn gap(&mut self) {
-        self.add(|_, _| vec![String::new()]);
+        if self.log.last().and_then(|p| p.lines.last()).is_some_and(|l| !l.is_empty()) {
+            self.add(|_, _| vec![String::new()]);
+        }
     }
 
     pub fn clear(&mut self) {
@@ -87,7 +99,25 @@ impl<W: Write> Screen<W> {
     }
 
     pub fn resize(&mut self, cols: u16, rows: u16) {
-        (self.cols, self.rows) = (cols.max(20) as usize, rows.max(3) as usize);
+        (self.full, self.rows) = (cols.max(20) as usize, rows.max(3) as usize);
+        self.cols = self.full.saturating_sub(self.side).max(20);
+        self.lay_out();
+    }
+
+    /// Makes room for a panel this wide, or takes it away with 0.
+    pub fn set_side(&mut self, side: usize) {
+        if side != self.side {
+            self.side = side;
+            self.cols = self.full.saturating_sub(side).max(20);
+            self.lay_out();
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.log.is_empty()
+    }
+
+    fn lay_out(&mut self) {
         for p in &mut self.log {
             p.lines = (p.layout)(self.cols, self.rows);
         }
@@ -97,7 +127,14 @@ impl<W: Write> Screen<W> {
     }
 
     /// `head` comes before the conversation and `live` after it; `footer` stays at the bottom.
-    pub fn draw(&mut self, head: &[String], live: &[String], footer: &[String], cursor: Spot) {
+    pub fn draw(
+        &mut self,
+        head: &[String],
+        live: &[String],
+        footer: &[String],
+        cursor: Spot,
+        side: &[String],
+    ) {
         let skip = footer.len().saturating_sub(self.rows);
         let footer = &footer[skip..];
         let space = self.rows - footer.len();
@@ -130,6 +167,18 @@ impl<W: Write> Screen<W> {
             if let Some(l) = page.get_mut(row) {
                 *l = cut(l, from, to).0;
             }
+        }
+        if self.side > 0 {
+            let blank = String::new();
+            let full = page.iter().enumerate().map(|(i, l)| {
+                let room = " ".repeat(self.cols.saturating_sub(width(l)));
+                let s = fit(side.get(i).unwrap_or(&blank), self.side.saturating_sub(4));
+                format!("{l}{room}{}  {s}", dim("│")).trim_end().to_string()
+            });
+            let full = full.collect();
+            self.page = std::mem::replace(&mut page, full);
+        } else {
+            self.page = page.clone();
         }
         let row = (space + cursor.0.saturating_sub(skip)).min(self.rows - 1);
         let cursor = (row, cursor.1.min(self.cols - 1));
@@ -187,7 +236,7 @@ impl<W: Write> Screen<W> {
         let lines: Vec<String> = self
             .marked()
             .into_iter()
-            .filter_map(|(r, from, to)| Some(cut(self.frame.get(r)?, from, to).1.trim_end().to_string()))
+            .filter_map(|(r, from, to)| Some(cut(self.page.get(r)?, from, to).1.trim_end().to_string()))
             .collect();
         let text = lines.join("\n").trim_matches('\n').to_string();
         (!text.trim().is_empty()).then_some(text)
@@ -234,26 +283,26 @@ mod tests {
         let mut t = vt100::Parser::new(size(8), size(30), 0);
         t.process(b"old text");
         let mut s = Screen::new(Vec::new(), (30, 8));
-        s.draw(&["LOGO".into()], &[], &footer("a"), (1, 3));
+        s.draw(&["LOGO".into()], &[], &footer("a"), (1, 3), &[]);
         let c = see(&mut s, &mut t);
         assert!(!c.contains("old text") && c.contains("            LOGO"), "{c}");
         assert_eq!(t.screen().cursor_position(), (7, 3));
-        s.draw(&["LOGO".into()], &[], &footer("ab"), (1, 4));
+        s.draw(&["LOGO".into()], &[], &footer("ab"), (1, 4), &[]);
         assert!(s.out.len() < 60, "typing sends little: {}", s.out.len());
         for i in 0..20 {
             s.text("", &format!("line {i}"));
         }
-        s.draw(&["LOGO".into()], &["working".into()], &footer(""), (1, 2));
+        s.draw(&["LOGO".into()], &["working".into()], &footer(""), (1, 2), &[]);
         assert_eq!(see(&mut s, &mut t), "line 15\nline 16\nline 17\nline 18\nline 19\nworking\n---\n> ");
         // Reading further up is not disturbed by news.
         s.scroll(4);
-        s.draw(&[], &[], &footer(""), (1, 2));
+        s.draw(&[], &[], &footer(""), (1, 2), &[]);
         assert!(see(&mut s, &mut t).starts_with("line 10\n"));
         s.text("", "line 20");
-        s.draw(&[], &[], &footer(""), (1, 2));
+        s.draw(&[], &[], &footer(""), (1, 2), &[]);
         assert!(see(&mut s, &mut t).starts_with("line 10\n"));
         s.scroll(500);
-        s.draw(&["LOGO".into()], &[], &footer(""), (1, 2));
+        s.draw(&["LOGO".into()], &[], &footer(""), (1, 2), &[]);
         assert!(see(&mut s, &mut t).starts_with("LOGO\nline 0\n"));
         s.finish(Some("bye".into()));
         let c = see(&mut s, &mut t);
@@ -268,7 +317,7 @@ mod tests {
         for (cols, rows) in [(40, 10), (24, 6), (60, 20), (21, 4)] {
             s.resize(cols, rows);
             t.screen_mut().set_size(size(rows), size(cols));
-            s.draw(&[], &[], &footer("hi"), (1, 4));
+            s.draw(&[], &[], &footer("hi"), (1, 4), &[]);
             let c = see(&mut s, &mut t);
             assert!(c.ends_with("---\n> hi"), "{c}");
             assert_eq!(t.screen().cursor_position(), (rows - 1, 4));
@@ -278,16 +327,33 @@ mod tests {
     }
 
     #[test]
+    fn copying_leaves_the_panel_out() {
+        let mut t = vt100::Parser::new(size(5), size(40), 0);
+        let mut s = Screen::new(Vec::new(), (40, 5));
+        s.text("", "one two three four five six seven");
+        s.set_side(18);
+        s.draw(&[], &[], &footer(""), (1, 2), &["PANEL".into()]);
+        let c = see(&mut s, &mut t);
+        assert!(c.lines().next().unwrap().ends_with("│  PANEL"), "{c}");
+        s.mark_from((0, 0));
+        s.mark_to((1, 39));
+        assert_eq!(s.marked_text().unwrap(), "one two three\n  four five six");
+        s.set_side(0);
+        s.draw(&[], &[], &footer(""), (1, 2), &[]);
+        assert!(see(&mut s, &mut t).starts_with("one two three four five six seven\n"));
+    }
+
+    #[test]
     fn marked_text_can_be_copied() {
         let mut s = Screen::new(Vec::new(), (30, 6));
         s.text("", "hello \x1b[1mbig\x1b[0m world");
         s.text("", "second");
-        s.draw(&[], &[], &footer(""), (1, 2));
+        s.draw(&[], &[], &footer(""), (1, 2), &[]);
         assert_eq!(s.marked_text(), None);
         s.mark_from((1, 2));
         s.mark_to((0, 6));
         assert_eq!(s.marked_text().unwrap(), "big world\nsec");
-        s.draw(&[], &[], &footer(""), (1, 2));
+        s.draw(&[], &[], &footer(""), (1, 2), &[]);
         let mut t = vt100::Parser::new(size(6), size(30), 0);
         t.process(&s.out);
         let marked = |r, c| t.screen().cell(r, c).unwrap().inverse();

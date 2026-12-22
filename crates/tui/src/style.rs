@@ -16,19 +16,48 @@ fn paint(code: &str, s: &str) -> String {
     if colour() && !s.is_empty() { format!("\x1b[{code}m{s}\x1b[0m") } else { s.to_string() }
 }
 
-/// The logo's purple. A fixed colour that reads equally well on black and on white, whatever the theme.
+/// What the terminal's own background is like. Unknown gets colours that work on both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ground {
+    Dark,
+    Light,
+    Unknown,
+}
+
+static GROUND: OnceLock<Ground> = OnceLock::new();
+
+pub fn set_ground(g: Ground) {
+    let _ = GROUND.set(g);
+}
+
+fn ground() -> Ground {
+    GROUND.get().copied().unwrap_or(Ground::Unknown)
+}
+
+/// One colour for each kind of background.
+fn on(dark: &str, light: &str, unknown: &str, s: &str) -> String {
+    let code = match ground() {
+        Ground::Dark => dark,
+        Ground::Light => light,
+        Ground::Unknown => unknown,
+    };
+    paint(code, s)
+}
+
+/// The logo's purple.
 pub fn accent(s: &str) -> String {
-    paint("38;5;98", s)
+    on("38;5;141", "38;5;98", "38;5;98", s)
 }
 pub fn bold(s: &str) -> String {
     paint("1", s)
 }
 pub fn dim(s: &str) -> String {
-    paint("2", s)
+    on("38;5;245", "38;5;242", "2", s)
 }
 pub fn italic(s: &str) -> String {
     paint("3", s)
 }
+// Red, green, yellow and cyan are the terminal's own, which people adjust to what they can tell apart.
 pub fn red(s: &str) -> String {
     paint("31", s)
 }
@@ -36,13 +65,52 @@ pub fn green(s: &str) -> String {
     paint("32", s)
 }
 pub fn yellow(s: &str) -> String {
-    paint("33", s)
+    on("33", "38;5;94", "33", s)
 }
 pub fn code(s: &str) -> String {
-    paint("36", s)
+    on("36", "38;5;30", "36", s)
 }
 pub fn selected(s: &str) -> String {
-    paint("1;38;5;98", s)
+    on("1;38;5;141", "1;38;5;98", "1;38;5;98", s)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Band {
+    Chosen,
+    Added,
+    Removed,
+}
+
+/// The line on a coloured background as wide as `cols`. `None` when the terminal cannot show soft colours.
+pub fn band(kind: Band, s: &str, cols: usize) -> Option<String> {
+    static SOFT: OnceLock<bool> = OnceLock::new();
+    let soft = *SOFT.get_or_init(|| {
+        std::env::var("COLORTERM").is_ok_and(|v| matches!(v.as_str(), "truecolor" | "24bit"))
+    });
+    if !soft || !colour() || cfg!(test) {
+        return None;
+    }
+    let back = match (ground(), kind) {
+        (Ground::Dark, Band::Chosen) => "48;2;42;33;69",
+        (Ground::Dark, Band::Added) => "48;2;21;41;31",
+        (Ground::Dark, Band::Removed) => "48;2;50;26;32",
+        (Ground::Light, Band::Chosen) => "48;2;238;232;252",
+        (Ground::Light, Band::Added) => "48;2;226;245;234",
+        (Ground::Light, Band::Removed) => "48;2;252;230;232",
+        (Ground::Unknown, _) => return None,
+    };
+    let s = fit(s, cols);
+    let rest = " ".repeat(cols.saturating_sub(width(&s)));
+    let open = format!("\x1b[{back}m");
+    // Every reset inside the line would also end the background.
+    Some(format!("{open}{}{rest}\x1b[0m", s.replace("\x1b[0m", &format!("\x1b[0m{open}"))))
+}
+
+/// `left` and `right` at the two ends of `cols` columns; `left` gives way.
+pub fn ends(left: &str, right: &str, cols: usize) -> String {
+    let left = fit(left, cols.saturating_sub(width(right) + if right.is_empty() { 0 } else { 2 }));
+    let gap = cols.saturating_sub(width(&left) + width(right));
+    if right.is_empty() { left } else { format!("{left}{}{right}", " ".repeat(gap)) }
 }
 
 /// Makes text from models, files and programs safe to print: no escape codes, no control characters.

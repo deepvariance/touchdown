@@ -1,3 +1,4 @@
+use crate::goal::{Files, Goal, passed, tail};
 use crate::input::Input;
 use crate::logo;
 use crate::markdown::Markdown;
@@ -15,15 +16,18 @@ use touchdown_core::agent::{breakdown, side_question};
 use touchdown_core::config::Presets;
 use touchdown_core::connect::{self, Connected, Field, Login};
 use touchdown_core::diff::{Change, DiffLine};
+use touchdown_core::ideas::{Act, Idea, ago};
 use touchdown_core::session::Session;
 use touchdown_core::ui::Status;
 use touchdown_core::{Answer, Config, Event, Mode, Options, Outcome, Question, Router};
+use touchdown_core::{config, git};
 use touchdown_models::catalog::dollars;
 use touchdown_models::{Cancel, Kind, Message};
 
 const COMMANDS: &[(&str, &str)] = &[
     ("/model", "switch model"),
     ("/login", "add a provider or key, or web search"),
+    ("/diff", "everything that changed in this conversation"),
     ("/undo", "take back the last change"),
     ("/rewind", "go back to an earlier message (esc esc)"),
     ("/btw", "ask something on the side: /btw why this file?"),
@@ -40,11 +44,17 @@ const COMMANDS: &[(&str, &str)] = &[
     ("/quit", "leave"),
 ];
 
-const SPINNER: [&str; 8] = ["⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯", "⣷"];
+const DOTS: usize = 3;
+/// Columns of the panel, and how wide a window must be to have one.
+const SIDE: usize = 28;
+const WIDE: usize = 92;
 
 struct Running {
     id: u64,
     title: String,
+    /// The tool's own name.
+    name: String,
+    path: Option<String>,
     note: String,
     since: Instant,
     /// What it looks like, for pictures and videos.
@@ -62,7 +72,9 @@ struct Making {
 #[derive(Default)]
 struct Opening {
     place: String,
-    /// Started with a task: one line instead of the logo.
+    branch: Option<String>,
+    root: std::path::PathBuf,
+    /// Started with a task: no logo.
     short: bool,
 }
 
@@ -142,6 +154,17 @@ pub struct App<W: Write> {
     asking: Vec<Asking>,
     picker: Option<Picker>,
     form: Option<Form>,
+    /// What to do next, and which one Enter would choose.
+    ideas: Vec<Idea>,
+    chosen: Option<usize>,
+    goal: Goal,
+    files: Files,
+    /// Something was changed or tested, so there is something to show beside the conversation.
+    playing: bool,
+    /// Files read one after the other share a line.
+    reads: Vec<String>,
+    /// Rows of the panel that open a file.
+    spots: Vec<(usize, String)>,
     suggest: usize,
     frame: usize,
     leaving: Option<Instant>,
@@ -187,6 +210,13 @@ impl<W: Write> App<W> {
             asking: vec![],
             picker: None,
             form: None,
+            ideas: vec![],
+            chosen: None,
+            goal: Goal::default(),
+            files: Files::default(),
+            playing: false,
+            reads: vec![],
+            spots: vec![],
             suggest: 0,
             frame: 0,
             leaving: None,
@@ -207,7 +237,8 @@ impl<W: Write> App<W> {
             Ok(h) if h.len() > 1 && place.starts_with(&format!("{h}/")) => format!("~{}", &place[h.len()..]),
             _ => place,
         };
-        self.opening = Opening { place, short: first.is_some() };
+        let root = config::project_root(&o.dir).unwrap_or(o.dir.clone());
+        self.opening = Opening { place, branch: git::branch(&root), root, short: first.is_some() };
         self.draw();
         self.jobs = Some(worker::spawn(self.router.clone(), o, self.cancel.clone(), self.tx.clone()));
         if let Some(f) = first {
@@ -270,61 +301,196 @@ impl<W: Write> App<W> {
 
     // ---- start screen -----------------------------------------------------------------------
 
-    /// The logo dives over its goal line; the facts about this project stand behind it.
+    /// The logo and the question, then what makes sense to do in this folder.
     fn opening(&self, o: &Opening) -> Vec<String> {
-        let (cols, rows) = (self.screen.cols, self.screen.rows);
-        let name = format!("{} {}", bold("Touchdown"), dim(env!("CARGO_PKG_VERSION")));
-        let art: &[&str] = match () {
-            _ if o.short => &[],
-            _ if cols >= 56 && rows >= 15 => &logo::LOGO,
-            _ => &[],
-        };
-        if art.is_empty() {
-            let line = format!("  {} {name}  {}", accent("┃"), dim(&o.place));
-            return vec![String::new(), fit(&line, cols - 1), String::new()];
+        let cols = self.screen.cols;
+        if o.short {
+            return vec![];
         }
-        let wide = art.iter().map(|l| width(l)).max().unwrap_or(0);
-        let room = cols.saturating_sub(wide + 16);
-        let model = match &self.ready {
-            Some(r) => clean(&r.status.model),
-            None => clean(&self.router.config.read().unwrap().model),
-        };
-        let goal = match &self.ready {
-            None => dim("reading the project"),
-            Some(r) => match r.tools.check.as_deref() {
-                Some(c) => format!("{} {}", clean(c).replace('\n', " "), dim("passes")),
-                None => dim("no tests found"),
-            },
-        };
-        // The end of a path says more than its start.
-        let long = o.place.chars().count().saturating_sub(room);
-        let place = match long {
-            0 => o.place.clone(),
-            n => format!("…{}", o.place.chars().skip(n + 1).collect::<String>()),
-        };
-        let facts = [
-            name,
-            dim("Code. Test. Fix. Score."),
-            String::new(),
-            format!("{} {place}", dim("project")),
-            format!("{}   {}", dim("model"), fit(&model, room)),
-            format!("{}    {}", dim("goal"), fit(&goal, room)),
-        ];
-        let top = art.len() - facts.len();
-        let mut out = vec![String::new()];
-        for (i, l) in art.iter().enumerate() {
-            let fact = i.checked_sub(top).and_then(|i| facts.get(i)).filter(|f| !f.is_empty());
-            out.push(match fact {
-                Some(f) => format!("  {}{}{f}", accent(l), " ".repeat(wide + 2 - width(l))),
-                None => format!("  {}", accent(l)),
-            });
-        }
+        let wide = cols.saturating_sub(4).min(76);
+        let art = if cols >= 40 && self.screen.rows >= 14 { logo::LOGO } else { [""; 3] };
+        let left = art.iter().map(|l| width(l)).max().unwrap_or(0);
+        let left = if left > 0 { left + 3 } else { 0 };
+        let room = wide.saturating_sub(left);
+        let branch = o.branch.as_ref().map_or(String::new(), |b| format!(" on {}", clean(b)));
+        let place = tail(&o.place, room.saturating_sub(width(&branch))) + &branch;
+        let ask = if self.ready.is_none() { "Reading the project" } else { "What is the goal?" };
+        let words = [String::new(), bold(ask), dim(&place)];
+        let lines = art.iter().zip(words).map(|(a, w)| {
+            let gap = " ".repeat(left.saturating_sub(width(a)));
+            fit(format!("{}{gap}{w}", accent(a)).trim_end(), wide)
+        });
+        let mut out: Vec<String> = lines.collect();
+        // The rows stay when typing hides them, so nothing jumps.
+        let ideas = self.offers(wide);
         out.push(String::new());
+        if self.screen.rows >= 14 {
+            out.push(String::new());
+        }
+        let blank = 3usize.saturating_sub(ideas.len());
+        out.extend(ideas);
+        out.extend(std::iter::repeat_n(String::new(), blank));
+        // The widest line decides where the middle is.
+        let last = out.len() - 1;
+        let missing = wide.saturating_sub(width(&out[last]));
+        out[last] += &" ".repeat(missing);
         out
+    }
+
+    fn can_choose(&self) -> bool {
+        self.busy.is_none() && self.input.text.is_empty() && !self.ideas.is_empty()
+    }
+
+    fn offers(&self, cols: usize) -> Vec<String> {
+        if !self.can_choose() {
+            return vec![];
+        }
+        let lines = self.ideas.iter().enumerate().map(|(i, idea)| {
+            let now = self.chosen == Some(i);
+            let (label, note) = (clean(&idea.label), clean(&idea.note));
+            let note = if now { "enter".to_string() } else { note };
+            row(&label, &dim(&note), cols, now)
+        });
+        lines.collect()
+    }
+
+    fn choose(&mut self, act: Act) {
+        self.chosen = None;
+        match act {
+            Act::Say(t) => {
+                self.ideas.clear();
+                self.playing |= self.goal.is_known() && t.starts_with("Fix");
+                self.submit(t);
+            }
+            Act::Write(t) => self.input.set(&t),
+            Act::Check => {
+                self.playing = true;
+                self.send(Job::Check, "Running the tests");
+            }
+            Act::Resume(id) => self.send(Job::Resume(id), "Opening"),
+            Act::Diff => self.show_changes(""),
+            Act::Undo => self.send(Job::Undo, "Undoing"),
+        }
+    }
+
+    // ---- the panel --------------------------------------------------------------------------
+
+    fn has_check(&self) -> bool {
+        self.ready.as_ref().is_some_and(|r| r.tools.check.is_some())
+    }
+
+    /// What this session cost, if that is known.
+    fn bill(&self) -> String {
+        match (self.status.plan, self.status.spent > 0.0) {
+            (true, _) => "ChatGPT plan".into(),
+            (_, true) => dollars((self.status.spent * 1000.0).ceil() / 1000.0),
+            _ => String::new(),
+        }
+    }
+
+    fn panel(&mut self) -> Vec<String> {
+        self.spots.clear();
+        let shown = self.router.config.read().unwrap().panel;
+        let full = self.has_check() || !self.files.0.is_empty();
+        let show = self.playing && full && shown && self.screen.full >= WIDE && self.screen.rows >= 12;
+        self.screen.set_side(if show { SIDE } else { 0 });
+        if !show {
+            return vec![];
+        }
+        let (cols, rows) = (SIDE - 4, self.screen.rows);
+        let mut out = vec![String::new()];
+        if self.has_check() {
+            out.extend([self.goal.heading(), String::new(), self.goal.field(cols), String::new()]);
+            let tests = self.goal.tests((rows / 3).max(3));
+            if !tests.is_empty() {
+                out.extend(tests);
+                out.push(String::new());
+            }
+        }
+        if !self.files.0.is_empty() {
+            out.push(dim("changed"));
+            let room = rows.saturating_sub(out.len() + 3).max(1);
+            let list = self.files.list(cols);
+            for (f, l) in self.files.0.iter().zip(&list).take(room) {
+                self.spots.push((out.len(), f.name.clone()));
+                out.push(l.clone());
+            }
+            if list.len() > room {
+                out.push(dim(&format!("{} more", list.len() - room)));
+            }
+        }
+        out.truncate(rows - 2);
+        out.resize(rows - 2, String::new());
+        out.push(ends(&dim(&self.bill()), &dim("ctrl+p hides"), cols));
+        out
+    }
+
+    /// The panel as one line, for small windows and for people who closed it.
+    fn folded(&self) -> Option<String> {
+        if !self.playing || self.screen.side > 0 {
+            return None;
+        }
+        let cols = self.screen.cols.saturating_sub(4);
+        let left = if self.has_check() {
+            format!("{} {}", self.goal.field((cols / 4).min(30)), self.goal.heading())
+        } else {
+            String::new()
+        };
+        let n = self.files.0.len();
+        let files = match n {
+            0 => String::new(),
+            1 => "1 file".into(),
+            n => format!("{n} files"),
+        };
+        let right: Vec<String> = [files, self.bill()].into_iter().filter(|s| !s.is_empty()).collect();
+        Some(format!("  {}", ends(&left, &dim(&right.join(" · ")), cols)))
+    }
+
+    fn turn_panel(&mut self) {
+        let show = !self.router.config.read().unwrap().panel;
+        self.router.config.write().unwrap().panel = show;
+        let home = self.router.home();
+        let saved = Config::load(home).and_then(|mut c| {
+            c.panel = show;
+            c.save(home)
+        });
+        if let Err(e) = saved {
+            self.say(&red(&clean(&e)));
+        }
+    }
+
+    /// Everything that changed, or only the file with this name.
+    fn show_changes(&mut self, name: &str) {
+        self.files.look_again();
+        let chosen: Vec<(String, String, Vec<DiffLine>)> = self
+            .files
+            .0
+            .iter()
+            .filter(|f| f.name.contains(name))
+            .map(|f| (clean(&f.name), f.size(), f.diff.clone().unwrap_or_default()))
+            .collect();
+        if chosen.is_empty() {
+            return self.say(&dim("Nothing has changed in this conversation."));
+        }
+        self.settle();
+        for (name, size, diff) in chosen {
+            self.screen.add(move |cols, _| {
+                let mut lines = vec![step("diff", &name, &size, cols)];
+                lines
+                    .extend(diff_lines(&diff, 5000, cols.saturating_sub(4)).iter().map(|l| format!("  {l}")));
+                lines
+            });
+            self.screen.gap();
+        }
     }
 
     /// A finished picture joins the conversation, before anything newer.
     fn settle(&mut self) {
+        if !self.reads.is_empty() {
+            let files = std::mem::take(&mut self.reads).join(", ");
+            self.screen.add(move |cols, _| read_lines(&files, cols));
+            self.screen.gap();
+        }
         if let Some((p, _)) = self.revealing.take() {
             self.screen.add(move |cols, rows| {
                 let size = picture::room(p.shape(), cols, rows);
@@ -332,6 +498,11 @@ impl<W: Write> App<W> {
             });
             self.screen.gap();
         }
+    }
+
+    /// Without the project's folder in front of paths, which says nothing new.
+    fn inside(&self, s: &str) -> String {
+        clean(s).replace(&format!("{}/", self.opening.root.display()), "")
     }
 
     // ---- output -----------------------------------------------------------------------------
@@ -342,6 +513,8 @@ impl<W: Write> App<W> {
     }
 
     fn say(&mut self, text: &str) {
+        self.settle();
+        self.screen.gap();
         self.block("  ", text);
         self.screen.gap();
     }
@@ -351,9 +524,11 @@ impl<W: Write> App<W> {
         if shown.is_empty() && self.first_text {
             return;
         }
-        let lead =
-            if std::mem::take(&mut self.first_text) { format!("{} ", accent("•")) } else { "  ".into() };
-        self.block(&lead, &shown);
+        if std::mem::replace(&mut self.first_text, false) {
+            self.settle();
+            self.screen.gap();
+        }
+        self.block("  ", &shown);
     }
 
     fn add_text(&mut self, t: &str) {
@@ -377,7 +552,9 @@ impl<W: Write> App<W> {
 
     fn show_user(&mut self, t: &str) {
         self.flush_text();
-        self.block(&format!("{} ", bold("›")), &clean(t).lines().map(bold).collect::<Vec<_>>().join("\n"));
+        self.settle();
+        self.screen.gap();
+        self.block("  ", &clean(t).lines().map(bold).collect::<Vec<_>>().join("\n"));
         self.screen.gap();
     }
 
@@ -408,10 +585,9 @@ impl<W: Write> App<W> {
                         let ok = !history[i..].iter().any(|m| {
                             matches!(m, Message::Tool { id, text, .. } if *id == c.id && text.starts_with("Error:"))
                         });
-                        let mark = if ok { accent("•") } else { red("•") };
-                        let (verb, rest) = title.split_once(' ').unwrap_or((&title, ""));
-                        let line = format!("{mark} {} {rest}", bold(verb));
-                        self.screen.add(move |cols, _| vec![fit(&line, cols - 1)]);
+                        let (verb, rest) = verb(&title);
+                        let right = if ok { String::new() } else { red("failed") };
+                        self.screen.add(move |cols, _| vec![step(&verb, &rest, &right, cols)]);
                     }
                     let last = !matches!(history.get(i + 1), Some(Message::Tool { .. }));
                     if !calls.is_empty() && last {
@@ -459,6 +635,7 @@ impl<W: Write> App<W> {
                 let history = std::mem::take(&mut r.history);
                 self.ready = Some(r);
                 self.busy = None;
+                self.new_game();
                 self.settle();
                 if !history.is_empty() {
                     self.screen.clear();
@@ -469,9 +646,27 @@ impl<W: Write> App<W> {
                     self.submit(t);
                 }
             }
-            Msg::Done(r) => self.done(r),
+            Msg::Done(r, files) => self.done(r, &files),
+            Msg::Ideas(ideas, last) => {
+                // Too late once something else is going on.
+                if self.busy.is_none() && self.screen.is_empty() {
+                    self.chosen = (!ideas.is_empty()).then_some(0);
+                    self.ideas = ideas;
+                    if let Some(l) = last {
+                        self.goal.see(l);
+                    }
+                }
+            }
+            Msg::Tested(ok, ideas) => {
+                self.end_work();
+                let words = self.goal.words();
+                self.say(&if ok { green(&capital(&words)) } else { yellow("The tests do not pass yet.") });
+                self.ideas = if ok { vec![] } else { ideas };
+                self.chosen = (!self.ideas.is_empty()).then_some(0);
+            }
             Msg::Say(r) => {
                 self.end_work();
+                self.files.look_again();
                 match r {
                     Ok(s) => self.say(&clean(&s)),
                     Err(e) => self.say(&red(&here(&e))),
@@ -486,10 +681,12 @@ impl<W: Write> App<W> {
             }
             Msg::Cleared => {
                 self.end_work();
+                self.new_game();
                 self.screen.clear();
             }
             Msg::Back(history, note) => {
                 self.end_work();
+                self.files.look_again();
                 self.screen.clear();
                 self.replay(&history);
                 self.say(&dim(&clean(&note)));
@@ -524,32 +721,77 @@ impl<W: Write> App<W> {
         }
     }
 
+    fn new_game(&mut self) {
+        (self.goal, self.files) = Default::default();
+        (self.playing, self.chosen) = (false, None);
+        self.ideas.clear();
+        self.reads.clear();
+    }
+
     fn end_work(&mut self) {
+        self.settle();
         self.flush_text();
         self.busy = None;
         self.running.clear();
         self.activity.clear();
     }
 
-    fn done(&mut self, r: Result<Outcome, String>) {
+    fn done(&mut self, r: Result<Outcome, String>, files: &[String]) {
         self.bell(30);
         let took = self.busy.map_or(0, |b| b.elapsed().as_secs());
         self.end_work();
+        let root = self.opening.root.clone();
+        self.files.named(&root, files);
+        self.files.look_again();
+        self.playing |= !files.is_empty();
         let cost = self.status.spent - self.spent_before;
         let priced = self.status.price_known && !self.status.plan;
-        let bill = if priced { format!(" · {}", dollars(cost)) } else { String::new() };
-        let line = match r {
-            Ok(Outcome::Passed) => {
-                format!("{} {}", green("✓ Touchdown! Check passed"), dim(&format!("· {}{bill}", time(took))))
-            }
-            Ok(Outcome::Finished) => dim(&format!("Done · {}{bill}", time(took))),
-            Ok(Outcome::Failing) => {
-                format!("{} {}", yellow("The check still fails"), dim(&format!("· {}{bill}", time(took))))
-            }
-            Ok(Outcome::Stopped) => dim(&format!("Stopped · {}{bill}", time(took))),
-            Err(e) => red(&here(&e)),
+        let bill = if priced {
+            format!(" · {}", dollars((cost * 10_000.0).ceil() / 10_000.0))
+        } else {
+            String::new()
         };
-        self.say(&line);
+        let end = dim(&format!("{}{bill}", time(took)));
+        let words = match &r {
+            // Said only when the project's own check really passed.
+            Ok(Outcome::Passed) => {
+                let said = self.goal.last().map_or("the check passes".into(), passed);
+                format!("{} {}.", bold(&green("Touchdown.")), capital(&said))
+            }
+            Ok(Outcome::Finished) => "Done".into(),
+            Ok(Outcome::Failing) => yellow(
+                match self.goal.open() {
+                    0 => "The check still fails".to_string(),
+                    1 => "1 test still fails".into(),
+                    n => format!("{n} tests still fail"),
+                }
+                .as_str(),
+            ),
+            Ok(Outcome::Stopped) => "Stopped".into(),
+            Err(e) => return self.end_with_error(e),
+        };
+        self.screen.gap();
+        self.screen.add(move |cols, _| vec![format!("  {}", ends(&words, &end, cols.saturating_sub(4)))]);
+        self.screen.gap();
+        if !files.is_empty() {
+            let undo = self.ready.as_ref().is_some_and(|r| r.tools.undo.is_some());
+            let git = self.opening.root.join(".git").exists();
+            let say = "Commit what you just changed, with a short message. Leave everything else alone.";
+            self.ideas = [
+                git.then(|| Idea::new("Commit this", Act::Say(say.into()))),
+                Some(Idea::new("Show all changes", Act::Diff)),
+                undo.then(|| Idea::new("Undo", Act::Undo)),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+        }
+        self.unread();
+        self.queued.clear();
+    }
+
+    fn end_with_error(&mut self, e: &str) {
+        self.say(&red(&here(e)));
         self.unread();
         self.queued.clear();
     }
@@ -581,11 +823,13 @@ impl<W: Write> App<W> {
                 }
                 .into();
             }
-            Event::ToolStart { id, title, .. } => {
+            Event::ToolStart { id, title, name, path } => {
                 self.flush_text();
                 self.running.push(Running {
                     id,
                     title: clean(&title),
+                    name,
+                    path,
                     note: String::new(),
                     since: Instant::now(),
                     making: None,
@@ -604,29 +848,50 @@ impl<W: Write> App<W> {
             }
             // Arrives as `Msg::Picture`, made small on the way.
             Event::Picture { .. } => {}
-            Event::ToolEnd { id, title, ok, summary, diff, .. } => {
-                self.settle();
+            Event::Checked(c) => {
+                self.playing = true;
+                self.goal.see(c);
+            }
+            Event::ToolEnd { id, title, ok, summary, diff, change, .. } => {
                 let at = self.running.iter().position(|r| r.id == id);
-                let made = at.map(|i| self.running.remove(i)).and_then(|r| r.making?.done);
+                let tool = at.map(|i| self.running.remove(i));
+                if let Some(c) = change {
+                    self.goal.changed();
+                    self.files.edited(&self.opening.root, &c);
+                    self.playing = true;
+                }
+                if ok && tool.as_ref().is_some_and(|t| t.name == "read_file") {
+                    let path = tool.and_then(|t| t.path).map_or(String::new(), |p| self.inside(&p));
+                    if !self.reads.contains(&path) {
+                        self.reads.push(path);
+                    }
+                    self.activity = "Thinking".into();
+                    return;
+                }
+                self.settle();
+                let made = tool.and_then(|r| r.making?.done);
                 self.activity = "Thinking".into();
-                let mark = if ok { accent("•") } else { red("•") };
-                let (verb, rest) = title.split_once(' ').unwrap_or((&title, ""));
-                let (verb, rest) = (bold(&clean(verb)), clean(rest));
-                let summary = clean(&summary);
+                let (verb, rest) = verb(&self.inside(&title));
+                let summary = self.inside(&summary);
                 let is_check = title.starts_with("Check");
                 let changed = !diff.is_empty();
                 self.screen.add(move |cols, _| {
-                    let room = cols.saturating_sub(4);
-                    let all = format!("{verb} {rest}");
-                    // A failure's reason matters more than keeping it on one line.
-                    let mut lines = if ok || width(&all) + width(&summary) + 2 <= room {
-                        let left = fit(&all, room.saturating_sub(width(&summary) + 2).max(20));
-                        vec![format!("{mark} {left}  {}", if ok { dim(&summary) } else { red(&summary) })]
-                    } else {
-                        let reason = wrap(&summary, room).into_iter().map(|l| format!("  {}", red(&l)));
-                        std::iter::once(format!("{mark} {all}")).chain(reason).collect()
+                    let room = cols.saturating_sub(12);
+                    let right = match (ok, changed) {
+                        (true, true) => sizes(&summary),
+                        (true, _) => dim(&summary),
+                        _ => red(&summary),
                     };
-                    lines.extend(diff_lines(&diff, 24, room));
+                    // A failure's reason matters more than keeping it on one line.
+                    let mut lines = if ok || width(&rest) + width(&summary) + 2 <= room {
+                        vec![step(&verb, &rest, &right, cols)]
+                    } else {
+                        let reason =
+                            wrap(&summary, room).into_iter().map(|l| format!("         {}", red(&l)));
+                        std::iter::once(step(&verb, &rest, "", cols)).chain(reason).collect()
+                    };
+                    let diff = diff_lines(&diff, 14, cols.saturating_sub(4));
+                    lines.extend(diff.iter().map(|l| format!("  {l}")));
                     lines
                 });
                 self.revealing = made.map(|p| (p, Instant::now()));
@@ -656,6 +921,8 @@ impl<W: Write> App<W> {
     fn send(&mut self, job: Job, activity: &str) {
         self.busy = Some(Instant::now());
         self.activity = activity.into();
+        self.ideas.clear();
+        self.chosen = None;
         self.spent_before = self.status.spent;
         // Cleared here, not on the worker, so a stop pressed right after sending is kept.
         self.cancel.reset();
@@ -685,6 +952,7 @@ impl<W: Write> App<W> {
             self.queued.push(text);
             return;
         }
+        self.goal.begin();
         self.show_user(&text);
         self.send(Job::Turn(text), "Thinking");
     }
@@ -698,7 +966,8 @@ impl<W: Write> App<W> {
             self.waiting.push(format!("/{name} {args}"));
             return;
         }
-        let while_busy = matches!(name, "help" | "cost" | "mode" | "skills" | "brain" | "btw" | "context");
+        let while_busy =
+            matches!(name, "help" | "cost" | "mode" | "skills" | "brain" | "btw" | "context" | "diff");
         if self.busy.is_some() && !while_busy {
             return self.say(&dim("Wait for the current work, or press Esc to stop it."));
         }
@@ -708,7 +977,7 @@ impl<W: Write> App<W> {
                 for (c, d) in COMMANDS {
                     t += &format!("{} {}\n", code(&format!("{c:<11}")), d);
                 }
-                t += "\nEnter sends, Alt+Enter or \\ then Enter adds a line. Esc stops. Shift+Tab changes the mode.\n@file adds a file or picture. You can type while it works; it reads your message at the next step.\nScroll with the mouse wheel or Page Up and Page Down. Mark text with the mouse to copy it.";
+                t += "\nEnter sends, Alt+Enter or \\ then Enter adds a line. Esc stops. Shift+Tab changes the mode. Ctrl+P hides the panel.\n@file adds a file or picture. You can type while it works; it reads your message at the next step.\nScroll with the mouse wheel or Page Up and Page Down. Mark text with the mouse to copy it.";
                 self.say(&t);
             }
             "model" if args.is_empty() => self.pick_model(),
@@ -717,6 +986,7 @@ impl<W: Write> App<W> {
                 Some(id) => self.login(&id.to_lowercase()),
                 None => self.pick_provider(),
             },
+            "diff" => self.show_changes(args),
             "undo" => self.send(Job::Undo, "Undoing"),
             "rewind" => self.pick_point(),
             "btw" if args.is_empty() => {
@@ -746,7 +1016,7 @@ impl<W: Write> App<W> {
                     .unwrap()
                     .sessions
                     .iter()
-                    .map(|s| (s.id.clone(), format!("{:<9} {}", ago(s.time), clean(&s.title))))
+                    .map(|s| (s.id.clone(), format!("{:<15} {}", ago(s.time), clean(&s.title))))
                     .collect();
                 if all.is_empty() {
                     return self.say(&dim("There are no earlier conversations here."));
@@ -1108,6 +1378,12 @@ impl<W: Write> App<W> {
                     None => self.screen.scroll(if up { 3 } else { -3 }),
                 }
             }
+            MouseEventKind::Down(MouseButton::Left) if self.screen.side > 0 && at.1 >= self.screen.cols => {
+                if let Some((_, name)) = self.spots.iter().find(|s| s.0 == at.0).cloned() {
+                    self.screen.up = 0;
+                    self.show_changes(&name);
+                }
+            }
             MouseEventKind::Down(MouseButton::Left) => self.screen.mark_from(at),
             MouseEventKind::Drag(MouseButton::Left) => self.screen.mark_to(at),
             MouseEventKind::Up(MouseButton::Left) => {
@@ -1132,6 +1408,11 @@ impl<W: Write> App<W> {
         let alt = k.modifiers.contains(KeyModifiers::ALT);
         if ctrl && k.code == KeyCode::Char('c') {
             return self.interrupt();
+        }
+        // Any other key means the user changed their mind.
+        self.leaving = None;
+        if k.code != KeyCode::Esc {
+            self.back = None;
         }
         if !self.asking.is_empty() {
             return self.answer(k);
@@ -1168,6 +1449,19 @@ impl<W: Write> App<W> {
             }
             KeyCode::Up if !hints.is_empty() => self.suggest = self.suggest.saturating_sub(1),
             KeyCode::Down if !hints.is_empty() => self.suggest = (self.suggest + 1).min(hints.len() - 1),
+            KeyCode::Char('p') if ctrl => self.turn_panel(),
+            KeyCode::Down if self.can_choose() => {
+                self.chosen = Some(self.chosen.map_or(0, |i| (i + 1).min(self.ideas.len() - 1)));
+            }
+            KeyCode::Up if self.can_choose() && self.chosen.is_some() => {
+                // On the start screen the first stays chosen; later, up goes back to the text box.
+                let first = if self.screen.is_empty() { Some(0) } else { None };
+                self.chosen = self.chosen.and_then(|i| i.checked_sub(1)).or(first);
+            }
+            KeyCode::Enter if self.can_choose() && self.chosen.is_some() => {
+                let act = self.ideas[self.chosen.unwrap()].act.clone();
+                self.choose(act);
+            }
             KeyCode::Enter => {
                 let t = self.input.take();
                 self.submit(t);
@@ -1299,19 +1593,18 @@ impl<W: Write> App<W> {
     // ---- footer -----------------------------------------------------------------------------
 
     pub fn draw(&mut self) {
+        let side = self.panel();
         let cols = self.screen.cols;
-        let spin = accent(SPINNER[self.frame % SPINNER.len()]);
-        let head = self.opening(&self.opening);
+        let spin: String =
+            (0..DOTS).map(|i| if i == self.frame / 3 % DOTS { accent("●") } else { dim("●") }).collect();
+        let head = if self.screen.is_empty() { self.opening(&self.opening) } else { vec![] };
         let mut f: Vec<String> = vec![];
+        if !self.reads.is_empty() {
+            f.extend(read_lines(&self.reads.join(", "), cols));
+            f.push(String::new());
+        }
         if !self.text.trim().is_empty() {
-            let lead = if self.first_text { format!("{} ", accent("•")) } else { "  ".into() };
-            let lines = wrap(&self.text, cols.saturating_sub(4));
-            f.extend(
-                lines
-                    .iter()
-                    .enumerate()
-                    .map(|(i, l)| format!("{}{l}", if i == 0 { lead.as_str() } else { "  " })),
-            );
+            f.extend(wrap(&self.text, cols.saturating_sub(4)).iter().map(|l| format!("  {l}")));
             f.push(String::new());
         }
         if let Some((p, t)) = &self.revealing {
@@ -1334,32 +1627,41 @@ impl<W: Write> App<W> {
         let shown = large.map(|l| l.0.id).filter(|_| self.asking.is_empty() && self.picker.is_none());
         for r in self.running.iter().filter(|r| Some(r.id) != shown).take(8) {
             let t = r.since.elapsed().as_secs();
-            let clock = if t > 1 { format!(" {}", time(t)) } else { String::new() };
-            f.push(format!("{spin} {}{}", fit(&r.title, cols * 2 / 3), dim(&format!("{clock}  {}", r.note))));
+            let clock = if t > 1 { time(t) + " · " } else { String::new() };
+            let title = match r.title.strip_prefix("Check ") {
+                Some(c) => format!("Running {c}"),
+                None => r.title.clone(),
+            };
+            let note = dim(&fit(&r.note, cols / 3));
+            f.push(format!(
+                "  {}",
+                ends(&format!("{spin} {title}  {note}"), &dim(&format!("{clock}esc stops")), cols - 4)
+            ));
         }
         if let (Some(b), true) = (self.busy, self.running.is_empty() && self.asking.is_empty()) {
-            f.push(format!(
-                "{spin} {} {}",
-                self.activity,
-                dim(&format!("{} · esc to stop", time(b.elapsed().as_secs())))
-            ));
-        } else if self.ready.is_none() && !self.quit {
-            f.push(format!("{spin} {}", dim("Reading the project")));
+            let clock = dim(&format!("{} · esc stops", time(b.elapsed().as_secs())));
+            f.push(format!("  {}", ends(&format!("{spin} {}", self.activity), &clock, cols - 4)));
+        } else if self.ready.is_none() && !self.quit && head.is_empty() {
+            f.push(format!("  {spin} {}", dim("Reading the project")));
         }
         for q in &self.queued {
-            f.push(dim(&format!("› {} (will be read next)", clean(q).replace('\n', " "))));
+            f.push(dim(&fit(&format!("  {} (will be read next)", clean(q).replace('\n', " ")), cols - 2)));
+        }
+        if !self.screen.is_empty() && self.asking.is_empty() && self.picker.is_none() && self.form.is_none() {
+            f.extend(self.offers(cols - 4).iter().map(|l| format!("  {l}")));
         }
         // What happens now follows the conversation; the input below keeps its place.
         let mut live = std::mem::take(&mut f);
         if !live.is_empty() {
             live.push(String::new());
         }
-        // A field with yard marks that ends at the goal line.
-        let field: String = (1..cols - 1).map(|i| if i % 10 == 0 { '┴' } else { '─' }).collect();
-        f.push(dim(&field) + &accent("┃"));
+        if let Some(l) = self.folded() {
+            f.push(l);
+        }
+        f.push(format!("  {}", dim(&"─".repeat(cols.saturating_sub(4)))));
         let mut cursor;
         if let Some(a) = self.asking.first() {
-            f.push(format!("{} {}", yellow("?"), bold(&clean(&a.q.title))));
+            f.push(format!("  {}", bold(&yellow(&clean(&a.q.title)))));
             let room = self.screen.rows.saturating_sub(10).clamp(3, 24);
             let detail: Vec<String> = clean(&a.q.detail).lines().flat_map(|l| wrap(l, cols - 5)).collect();
             for l in detail.iter().take(room) {
@@ -1382,9 +1684,7 @@ impl<W: Write> App<W> {
             if let Some(w) = &a.why {
                 let (rows, c) = w.view(cols - 6);
                 cursor = (f.len() + c.0, c.1 + 2);
-                f.extend(
-                    rows.iter().enumerate().map(|(i, r)| format!("{} {r}", if i == 0 { "›" } else { " " })),
-                );
+                f.extend(rows.iter().map(|r| format!("  {r}")));
                 f.push(dim("  Say what to do instead, or just press Enter"));
             } else {
                 let always = if a.q.can_always {
@@ -1398,8 +1698,8 @@ impl<W: Write> App<W> {
         } else if let Some(p) = &self.picker {
             let shown = p.shown();
             f.push(format!(
-                "{} {}",
-                dim(match &p.what {
+                "  {} {}",
+                bold(match &p.what {
                     Pick::Model => "Model:",
                     Pick::Provider => "Connect:",
                     Pick::Session => "Conversation:",
@@ -1414,11 +1714,7 @@ impl<W: Write> App<W> {
             let room = self.screen.rows.saturating_sub(8).clamp(3, 20);
             let first = p.at.saturating_sub(room - 1);
             for (i, (_, l)) in shown.iter().enumerate().skip(first).take(room) {
-                f.push(if i == p.at {
-                    format!("{} {}", accent("›"), selected(l))
-                } else {
-                    format!("  {l}")
-                });
+                f.push(format!("  {}", row(l, "", cols - 4, i == p.at)));
             }
             if shown.is_empty() {
                 f.push(dim("  nothing matches"));
@@ -1434,7 +1730,7 @@ impl<W: Write> App<W> {
                 Field::Address => ("Address".into(), "For example https://models.example.com/v1".into()),
                 Field::Name => ("A short name for it".into(), String::new()),
             };
-            f.push(format!("{} {}", accent("┃"), bold(&ask)));
+            f.push(format!("  {}", bold(&ask)));
             if !help.is_empty() {
                 f.push(dim(&fit(&format!("  {help}"), cols - 1)));
             }
@@ -1449,8 +1745,8 @@ impl<W: Write> App<W> {
             };
             let (rows, c) = shown.view(cols - 4);
             cursor = (f.len() + c.0, c.1 + 2);
-            for (i, r) in rows.iter().enumerate() {
-                f.push(format!("{} {r}", if i == 0 { accent("›") } else { " ".into() }));
+            for r in &rows {
+                f.push(format!("  {r}"));
             }
             if !form.wrong.is_empty() {
                 f.push(red(&format!("  {}", form.wrong)));
@@ -1462,16 +1758,24 @@ impl<W: Write> App<W> {
             let room = (self.screen.rows / 3).max(3);
             let first = c.0.saturating_sub(room - 1);
             cursor = (f.len() + c.0 - first, c.1 + 2);
-            for (i, r) in rows.iter().enumerate().skip(first).take(room) {
-                f.push(format!("{} {}", if i == 0 { accent("›") } else { " ".into() }, clean(r)));
-            }
-            if self.input.text.is_empty() && self.busy.is_none() {
-                *f.last_mut().unwrap() += &dim("What should we build?");
+            for r in rows.iter().skip(first).take(room) {
+                f.push(format!("  {}", clean(r)));
             }
             let hints = self.suggestions();
-            if hints.is_empty() {
+            let corner = self.corner();
+            // The last typed line shares its row with the mode, if there is space.
+            let last = f.last_mut().unwrap();
+            if self.input.text.is_empty() {
+                // A warning or the mode matters more than the hint.
+                let hint = format!(" {}", self.placeholder());
+                let fits = width(&hint) + width(&corner) + 6 <= cols;
+                *last = format!("  {}", if fits { dim(&hint) } else { String::new() });
+            }
+            if width(last) + width(&corner) + 4 <= cols {
+                *last = format!("  {}", ends(last.strip_prefix("  ").unwrap_or(last), &corner, cols - 4));
+            }
+            if hints.is_empty() && self.screen.rows >= 16 {
                 f.push(String::new());
-                f.push(self.status_line());
             }
             let at = self.suggest.min(hints.len().saturating_sub(1));
             for (i, (name, about)) in hints.iter().enumerate() {
@@ -1484,43 +1788,100 @@ impl<W: Write> App<W> {
             }
         }
         cursor.0 = cursor.0.min(f.len() - 1);
-        self.screen.draw(&head, &live, &f, cursor);
+        self.screen.draw(&head, &live, &f, cursor, &side);
     }
 
-    fn status_line(&self) -> String {
+    fn placeholder(&self) -> &'static str {
+        match (self.busy.is_some(), self.screen.is_empty(), self.ideas.is_empty()) {
+            (true, ..) => "Add something while it works",
+            (_, true, true) => "Type a goal",
+            (_, true, _) => "Type a goal, or choose one with the arrows",
+            (_, _, true) => "What is next?",
+            _ => "What is next?  ↓ to choose",
+        }
+    }
+
+    /// The mode, and what else should not be missed.
+    fn corner(&self) -> String {
         if self.leaving.is_some() {
-            return dim("  Press Ctrl+C again to leave");
+            return yellow("Ctrl+C again to leave");
         }
         if self.back.is_some() {
-            return dim("  Press Esc again to go back to an earlier message");
+            return yellow("Esc again to go back to an earlier message");
+        }
+        if self.copied.is_some() {
+            return accent("copied");
+        }
+        if self.screen.up > 0 {
+            return accent(&format!("↓ {} more lines", self.screen.up));
         }
         let s = &self.status;
-        let mode = match self.mode {
-            Mode::Auto => dim("auto mode"),
-            Mode::Ask => yellow("ask mode"),
-            Mode::Plan => code("plan mode"),
-        };
-        let mut parts = vec![mode];
-        if !s.model.is_empty() {
-            parts.push(dim(&clean(&s.model)));
-        }
-        if s.plan {
-            parts.push(dim("ChatGPT plan"));
-        } else if s.spent > 0.0 {
-            parts.push(dim(&dollars((s.spent * 1000.0).ceil() / 1000.0)));
-        }
+        let mut parts = vec![];
         if s.context_size > 0 && s.context_used * 100 / s.context_size >= 50 {
             parts.push(yellow(&format!("{}% full", s.context_used * 100 / s.context_size)));
         }
-        let left = format!("  {}", parts.join(&dim(" · ")));
-        let right = match self.screen.up {
-            _ if self.copied.is_some() => accent("copied"),
-            0 => dim("/help"),
-            n => accent(&format!("↓ {n} more lines")),
-        };
-        let gap = self.screen.cols.saturating_sub(width(&left) + width(&right) + 3);
-        format!("{left}{}{right}", " ".repeat(gap.max(1)))
+        // `auto` is the usual case and needs no words.
+        if !matches!(s.choice.as_str(), "" | "auto") {
+            parts.push(dim(&clean(&s.model)));
+        }
+        if !self.playing && !self.bill().is_empty() {
+            parts.push(dim(&self.bill()));
+        }
+        parts.push(match self.mode {
+            Mode::Auto => dim("auto"),
+            Mode::Ask => yellow("ask"),
+            Mode::Plan => code("plan"),
+        });
+        parts.join(&dim(" · "))
     }
+}
+
+/// One entry of a list, with a coloured background when it is the chosen one.
+fn row(label: &str, right: &str, cols: usize, now: bool) -> String {
+    if !now {
+        return format!(" {}", ends(label, right, cols.saturating_sub(2)));
+    }
+    let line = format!(" {}", ends(&selected(label), right, cols.saturating_sub(2)));
+    band(Band::Chosen, &line, cols).unwrap_or_else(|| format!("{}{}", accent("▌"), &line[1..]))
+}
+
+/// `Edit src/a.rs` as the verb for the left column and the rest.
+fn verb(title: &str) -> (String, String) {
+    let (v, rest) = title.split_once(' ').unwrap_or((title, ""));
+    match v {
+        "Check" => ("test".into(), rest.into()),
+        _ if v.chars().count() <= 6 && !v.ends_with(':') => (v.to_lowercase(), rest.into()),
+        _ => ("use".into(), title.into()),
+    }
+}
+
+/// `  edit   src/a.rs                +1 -1`
+fn step(verb: &str, rest: &str, right: &str, cols: usize) -> String {
+    let left = format!("{} {rest}", dim(&format!("{verb:<6}")));
+    let right = &fit(right, cols / 2);
+    format!("  {}", ends(&left, right, cols.saturating_sub(4)))
+}
+
+fn read_lines(files: &str, cols: usize) -> Vec<String> {
+    let lines = wrap(files, cols.saturating_sub(11));
+    let lead = |i| if i == 0 { "read" } else { "" };
+    lines.iter().enumerate().map(|(i, l)| format!("  {}", dim(&format!("{:<6} {l}", lead(i))))).collect()
+}
+
+/// `+3 -1` in the usual colours.
+fn sizes(s: &str) -> String {
+    let word = |w: &str| match w.as_bytes().first() {
+        _ if w == "+0" || w == "-0" => String::new(),
+        Some(b'+') => green(w),
+        Some(b'-') => red(w),
+        _ => dim(w),
+    };
+    s.split(' ').map(word).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
+fn capital(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
 }
 
 /// Puts text on the clipboard. Over SSH only the terminal can reach the user's own.
@@ -1581,33 +1942,30 @@ pub(crate) fn diff_lines(d: &[DiffLine], max: usize, cols: usize) -> Vec<String>
     let mut last = 0;
     for l in d.iter().take(max) {
         if last > 0 && l.line > last + 1 {
-            out.push(dim("       ⋯"));
+            out.push(dim("     ⋯"));
         }
         last = l.line;
-        let text = fit(&clean(&l.text), cols.saturating_sub(9));
-        out.push(match l.change {
-            Change::Same => dim(&format!("  {:>4}   {text}", l.line)),
-            Change::Added => green(&format!("  {:>4} + {text}", l.line)),
-            Change::Removed => red(&format!("  {:>4} - {text}", l.line)),
-        });
+        let text = fit(&clean(&l.text), cols.saturating_sub(8));
+        let (mark, paint, back): (_, fn(&str) -> String, _) = match l.change {
+            Change::Same => {
+                out.push(dim(&format!("{:>4}   {text}", l.line)));
+                continue;
+            }
+            Change::Added => ('+', green, Band::Added),
+            Change::Removed => ('-', red, Band::Removed),
+        };
+        let head = format!("{:>4} {mark}", l.line);
+        let soft = band(back, &format!("{} {text}", paint(&head)), cols);
+        out.push(soft.unwrap_or_else(|| paint(&format!("{head} {text}"))));
     }
     if d.len() > max {
-        out.push(dim(&format!("       … {} more lines", d.len() - max)));
+        out.push(dim(&format!("       … {} more lines, see /diff", d.len() - max)));
     }
     out
 }
 
 fn time(s: u64) -> String {
     if s < 60 { format!("{s}s") } else { format!("{}m {}s", s / 60, s % 60) }
-}
-
-fn ago(t: u64) -> String {
-    let s = touchdown_core::session::now().saturating_sub(t);
-    match s {
-        0..3600 => format!("{}m ago", s / 60),
-        3600..86400 => format!("{}h ago", s / 3600),
-        _ => format!("{}d ago", s / 86400),
-    }
 }
 
 fn count(n: u64) -> String {
@@ -1650,6 +2008,15 @@ mod tests {
 
     impl Bed {
         fn new(name: &str, answers: Vec<Reply>, mode: Mode) -> Bed {
+            Bed::sized(name, answers, mode, None, (70, 30))
+        }
+        fn sized(
+            name: &str,
+            answers: Vec<Reply>,
+            mode: Mode,
+            check: Option<&str>,
+            (cols, rows): (u16, u16),
+        ) -> Bed {
             let dir = std::env::temp_dir().join(format!("td-tui-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(dir.join("app")).unwrap();
@@ -1661,9 +2028,11 @@ mod tests {
             let out = Shared::default();
             let mut o = Options::new(dir.join("app"));
             o.mode = mode;
-            let mut app = App::new(out.clone(), (70, 30), router, o, tx);
+            o.check = check.map(String::from);
+            let mut app = App::new(out.clone(), (cols, rows), router, o, tx);
             app.start(None);
-            let mut b = Bed { app, rx, out, term: vt100::Parser::new(size(30), size(70), 500), dir, fake };
+            let mut b =
+                Bed { app, rx, out, term: vt100::Parser::new(size(rows), size(cols), 500), dir, fake };
             b.until(|a| a.ready.is_some());
             b
         }
@@ -1706,20 +2075,22 @@ mod tests {
             Mode::Auto,
         );
         b.write("change it");
-        assert!(b.see().contains("› change it"));
+        assert!(b.see().contains("  change it"));
         b.key(KeyCode::Enter);
         b.until(|a| a.busy.is_none());
         let s = b.see();
         for part in [
-            "› change it",
-            "• I will change it.[2J",
-            "• Edit a.txt  +1 -1",
+            "  change it",
+            "  I will change it.[2J",
+            "  edit   a.txt",
+            "+1 -1",
             "1 - x",
             "1 + y",
-            "• All done.",
+            "  All done.",
             "  Bye",
-            "Done ·",
-            "auto mode · balanced (auto)",
+            "  Done",
+            "  Show all changes",
+            "1 file · $",
         ] {
             assert!(s.contains(part), "missing {part:?} in\n{s}");
         }
@@ -1727,7 +2098,7 @@ mod tests {
         assert!(b.see().contains("take back the last change"));
         b.key(KeyCode::Enter);
         b.until(|a| a.busy.is_none());
-        assert!(b.see().contains("Undid"));
+        assert!(b.see().contains("Undid") && !b.see().contains("1 file"));
         assert_eq!(std::fs::read_to_string(b.dir.join("app/a.txt")).unwrap(), "x\n");
         b.write("@a.t");
         b.key(KeyCode::Tab);
@@ -1737,22 +2108,90 @@ mod tests {
     #[test]
     fn the_start_screen_fits_every_size() {
         let mut b = Bed::new("open", vec![], Mode::Auto);
+        b.until(|a| !a.ideas.is_empty());
         let s = b.see();
-        for part in [logo::LOGO[5], "Touchdown", "project", "no tests found", "What should we build?"] {
+        for part in [logo::LOGO[1], "What is the goal?", "Summarise these files", "enter", "Type a goal"] {
             assert!(s.contains(part), "missing {part:?} in\n{s}");
         }
         for (cols, rows, art) in
-            [(120, 40, 7), (80, 24, 7), (56, 15, 7), (55, 40, 0), (80, 14, 0), (20, 6, 0)]
+            [(120, 40, true), (40, 14, true), (39, 40, false), (80, 13, false), (20, 6, false)]
         {
             b.app.screen = Screen::new(Shared::default(), (cols, rows));
-            let place = "/a/very/long/path/".repeat(9);
-            for (short, art) in [(false, art), (true, 0)] {
-                let lines = b.app.opening(&Opening { place: place.clone(), short });
-                assert_eq!(lines.len(), if art == 0 { 3 } else { art + 2 });
-                assert!(lines.len() + 5 <= rows.max(8) as usize);
-                assert!(lines.iter().all(|l| width(l) < cols as usize), "{cols}: {lines:#?}");
-            }
+            let o = |short| Opening {
+                place: "/a/very/long/path/".repeat(9),
+                branch: Some("main".into()),
+                root: b.dir.clone(),
+                short,
+            };
+            assert!(b.app.opening(&o(true)).is_empty());
+            let lines = b.app.opening(&o(false));
+            assert_eq!(lines[1].contains(logo::LOGO[1]), art);
+            assert!(lines[2].contains("on main") && lines.len() <= 8);
+            assert!(lines.iter().all(|l| width(l) < cols as usize), "{cols}: {lines:#?}");
         }
+        // Typing hides what is on offer; choosing sends it.
+        b.app.screen = Screen::new(b.out.clone(), (70, 30));
+        b.write("x");
+        assert!(!b.see().contains("Summarise"));
+        b.key(KeyCode::Backspace);
+        b.key(KeyCode::Enter);
+        b.until(|a| a.busy.is_none());
+        assert!(b.see().contains("Summarise the documents"), "{}", b.see());
+    }
+
+    #[test]
+    fn a_step_never_hides_what_it_is_about() {
+        let l = step("create", "image fox.png", &"/long/path".repeat(20), 60);
+        assert!(l.contains("image fox.png") && width(&l) <= 60, "{l}");
+    }
+
+    #[test]
+    fn the_ball_reaches_the_line_when_the_tests_pass() {
+        let edit =
+            |old: &str, new: &str| Reply::call("edit_file", json!({"path": "a.py", "old": old, "new": new}));
+        let answers =
+            vec![edit("x", "bad"), Reply::text("Tried."), edit("bad", "good"), Reply::text("Fixed.")];
+        let check = "if grep -q good a.py; then echo '2 passed in 0.1s'; else echo 'FAILED t.py::test_a - no'; echo '1 failed, 1 passed in 0.1s'; exit 1; fi";
+        let mut b = Bed::sized("ball", answers, Mode::Auto, Some(check), (110, 40));
+        std::fs::write(b.dir.join("app/a.py"), "x\n").unwrap();
+        assert_eq!(b.app.screen.side, 0);
+        b.write("fix it");
+        b.key(KeyCode::Enter);
+        b.until(|a| a.goal.open() == 1);
+        let s = b.see();
+        assert!(s.contains("0 of 1 fixed") && s.contains("✗ a") && s.contains("changed"), "{s}");
+        b.until(|a| a.busy.is_none());
+        let s = b.see();
+        for part in
+            ["Touchdown. 2 tests pass.", "1 of 1 fixed", "✓ a", "Show all changes", "ctrl+p hides", "━┃"]
+        {
+            assert!(s.contains(part), "missing {part:?} in\n{s}");
+        }
+        // Nothing is chosen until the user asks, so Enter cannot start something by accident.
+        b.key(KeyCode::Enter);
+        assert!(b.app.busy.is_none());
+        // A click on a file shows its whole change against the start.
+        let row = b.app.spots[0].0 as u16;
+        let click = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 90,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+        b.app.handle(Msg::Term(Term::Mouse(click)));
+        b.app.draw();
+        let s = b.see();
+        assert!(s.contains("diff   a.py") && s.contains("- x") && s.contains("+ good"), "{s}");
+        // Hidden, it becomes one line; the choice is kept for the next start.
+        let hide = KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL);
+        b.app.handle(Msg::Term(Term::Key(hide)));
+        b.app.draw();
+        assert!(!b.see().contains("ctrl+p") && b.see().contains("1 file"), "{}", b.see());
+        assert!(!Config::load(b.app.router.home()).unwrap().panel);
+        b.write("/undo");
+        b.key(KeyCode::Enter);
+        b.until(|a| a.busy.is_none());
+        assert!(b.app.files.0.is_empty(), "{}", b.see());
     }
 
     #[test]
@@ -1792,7 +2231,7 @@ mod tests {
         event(&mut b, end);
         b.until(|a| a.revealing.is_none());
         let s = b.see();
-        assert!(s.contains("• Create image cat.png  cat.png, $0.003"), "{s}");
+        assert!(s.contains("  create image cat.png") && s.contains("cat.png, $0.003"), "{s}");
         assert_eq!(s.matches('▀').count(), 28 * 14, "{s}");
         b.app.handle(Msg::Term(Term::Resize(40, 16)));
         b.term.screen_mut().set_size(size(16), size(40));
@@ -1812,7 +2251,7 @@ mod tests {
         b.write("yay");
         assert_eq!(b.app.asking.len(), 1);
         assert_eq!(b.app.input.text, "yay");
-        assert!(b.see().contains("? Edit a.txt?"));
+        assert!(b.see().contains("  Edit a.txt?"));
         b.app.asking[0].since = Instant::now() - Duration::from_secs(5);
         b.write("nuse z");
         b.key(KeyCode::Enter);
@@ -1885,7 +2324,7 @@ mod tests {
         enter(&mut b, "and now?");
         b.until(|a| a.busy.is_none());
         let s = b.see();
-        assert!(s.contains("› hi") && s.contains("still here") && !s.contains(key), "{s}");
+        assert!(s.contains("  hi") && s.contains("still here") && !s.contains(key), "{s}");
         enter(&mut b, "/login work");
         enter(&mut b, "http://far.example/v1");
         assert!(b.see().contains("must start with https://"), "{}", b.see());
@@ -1899,7 +2338,7 @@ mod tests {
         assert_eq!((b.app.status.session.clone(), b.app.mode), (session, Mode::Ask));
         enter(&mut b, "/login openai");
         b.key(KeyCode::Esc);
-        assert!(b.app.form.is_none() && b.see().contains("ask mode"));
+        assert!(b.app.form.is_none() && b.see().contains("ask"));
         assert_eq!(here("Run `touchdown login openai`."), "Run `/login openai`.");
     }
 
@@ -1939,17 +2378,17 @@ mod tests {
         assert!(b.see().contains("Project summary"), "{}", b.see());
 
         b.key(KeyCode::Esc);
-        assert!(b.see().contains("Press Esc again"));
+        assert!(b.see().contains("Esc again"));
         b.key(KeyCode::Esc);
         let s = b.see();
-        assert!(s.find("› make it z").unwrap() < s.rfind("  make it y").unwrap(), "newest first:\n{s}");
+        assert!(s.find("make it z").unwrap() < s.rfind("make it y").unwrap(), "newest first:\n{s}");
         b.key(KeyCode::Enter);
         assert!(b.see().contains("The conversation and the files"));
         b.key(KeyCode::Enter);
         b.until(|a| a.busy.is_none());
         let s = b.see();
         assert!(
-            s.contains("first done") && s.contains("• Edit a.txt") && s.contains("Restored: a.txt"),
+            s.contains("first done") && s.contains("  edit   a.txt") && s.contains("Restored: a.txt"),
             "{s}"
         );
         assert!(!s.contains("second done"), "{s}");

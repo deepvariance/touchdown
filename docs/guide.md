@@ -4,6 +4,10 @@
 
 Touchdown fills the terminal window and lays everything out again when you change its size. Scroll with the mouse wheel or `Page Up` and `Page Down`; drag to copy text. When you leave, your terminal looks as it did before, with one line that sums up the session. `touchdown resume` continues the conversation.
 
+Before the first message, and after a task, it offers a few next steps that fit the project. Choose one with the arrows and `Enter`, or ignore them and type.
+
+Once there is something to show, a panel at the right lists the tests that had to be fixed and the files that changed. The ball reaches the goal line only when the project's check passes. Click a file, or type `/diff name`, to see its whole change. `Ctrl+P` hides the panel; it then becomes one line above the text box, as it does in small windows.
+
 ## Going back
 
 Press `Esc` twice, or type `/rewind`, and choose an earlier message. You can take back the chat, the files, or both, and your message returns to the input line to change it. Files that you edited yourself since then are left alone.
@@ -110,6 +114,8 @@ model = "auto"
 mode = "auto"          # auto, ask or plan
 spend_limit_usd = 5.0  # per session
 max_fix_rounds = 8     # how often a failing check is retried
+theme = "dark"         # dark or light; left out, the terminal is asked
+panel = false          # hides the panel with tests and changed files
 
 [presets]
 balanced = "deepseek/deepseek-v4.1-flash-1214"

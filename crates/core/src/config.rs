@@ -196,6 +196,12 @@ pub struct Config {
     pub rules: Rules,
     #[serde(skip_serializing_if = "Web::is_empty")]
     pub web: Web,
+    /// `dark` or `light`. Left out: the terminal is asked.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub theme: String,
+    /// The panel beside the conversation, in windows that are wide enough.
+    #[serde(skip_serializing_if = "Clone::clone")]
+    pub panel: bool,
 }
 
 /// Where web searches go.
@@ -227,6 +233,8 @@ impl Default for Config {
             providers: BTreeMap::new(),
             rules: Rules::default(),
             web: Web::default(),
+            theme: String::new(),
+            panel: true,
         }
     }
 }

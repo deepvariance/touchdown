@@ -941,6 +941,9 @@ impl Tools {
         if safety::writes_files(line) {
             self.unchecked.store(true, Ordering::Relaxed);
         }
+        if o.code.is_some() && self.check.as_deref() == Some(line.trim()) {
+            self.checked(o.code == Some(0), &shell::plain(&o.text));
+        }
         if o.code == Some(0) && self.check.as_deref() == Some(line.trim()) {
             self.unchecked.store(false, Ordering::Relaxed);
             self.self_checked.store(true, Ordering::Relaxed);
@@ -1014,6 +1017,13 @@ impl Tools {
         .map_err(|e| e.to_string())
     }
 
+    /// Reports a finished run of the project's check, and keeps it for the next start.
+    fn checked(&self, ok: bool, text: &str) {
+        let c = crate::results::read(ok, &self.redactor.clean(text));
+        let _ = c.save(self.brain.lock().unwrap().dir());
+        self.ui.event(Event::Checked(c));
+    }
+
     /// Runs the project's own check. Returns whether it passed, and its output.
     pub fn run_check(&self) -> Option<(bool, String)> {
         let line = self.check.as_deref()?;
@@ -1025,6 +1035,9 @@ impl Tools {
                 let ok = o.code == Some(0);
                 let time = format!("{:.1}s", o.took.as_secs_f64());
                 let mut text = shell::plain(&o.text);
+                if o.code.is_some() {
+                    self.checked(ok, &text);
+                }
                 if no_internet(&text) && !ok {
                     text += "\n(The check runs without internet.)";
                 }

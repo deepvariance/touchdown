@@ -85,6 +85,15 @@ impl Map {
         self.files.keys().map(String::as_str)
     }
 
+    /// When the newest file was changed, in seconds since 1970.
+    pub fn newest(&self) -> u64 {
+        self.files.values().map(|f| f.modified).max().unwrap_or(0) / 1_000_000_000
+    }
+
+    pub fn has_code(&self) -> bool {
+        !self.languages().is_empty()
+    }
+
     pub(crate) fn languages(&self) -> Vec<(&'static str, usize)> {
         let mut n: HashMap<&'static str, usize> = HashMap::new();
         for p in self.files.keys() {

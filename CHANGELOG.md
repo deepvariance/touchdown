@@ -4,6 +4,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## Unreleased
 
+## 0.2.0 - 2026-12-22
+
+- A new look. The start screen asks for the goal and offers what makes sense in this folder: run the tests, fix the ones that fail, review open changes, go on with the last conversation, or build something new in an empty folder. Choose with the arrows and `Enter`, or just type
+- A panel beside the conversation shows which tests still fail, with a ball on its way to the goal line, and every file that changed. Small windows show it as one line; `Ctrl+P` hides it
+- "Touchdown" is said only when the project's own check really passed
+- `/diff` shows everything that changed in the conversation, `/diff name` one file. A click on a file in the panel does the same
+- Colours follow a light or dark terminal. `theme` in `config.toml` sets one
+
 ## 0.1.1 - 2026-12-22
 
 - `/login` works inside the app: choose a provider or a search service, paste its key, and go on in the same conversation. The key is shown as dots and never becomes part of the chat

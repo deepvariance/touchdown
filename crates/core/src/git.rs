@@ -44,6 +44,12 @@ pub fn run(dir: &Path, args: &[&str]) -> Result<String> {
     }
 }
 
+/// The branch a project is on, read without starting git.
+pub fn branch(root: &Path) -> Option<String> {
+    let head = std::fs::read_to_string(root.join(".git/HEAD")).ok()?;
+    head.trim().strip_prefix("ref: refs/heads/").map(String::from)
+}
+
 /// Settings that run a program under a name the project chooses, so they cannot be listed in `OFF`.
 fn starts_a_program(key: &str, value: &str) -> bool {
     let k = key.to_lowercase();

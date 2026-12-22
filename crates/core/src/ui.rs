@@ -46,6 +46,8 @@ pub enum Event {
         id: u64,
         bytes: std::sync::Arc<Vec<u8>>,
     },
+    /// The project's own tests ran. Comes before the `ToolEnd` of that run.
+    Checked(crate::results::Checked),
     /// The last attempt failed; its partial text should be dropped.
     Retry(String),
     Notice(String),

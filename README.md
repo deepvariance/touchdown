@@ -14,7 +14,7 @@
   <a href="CONTRIBUTING.md">Contributing</a>
 </p>
 
-<p align="center"><img src="assets/demo.gif" alt="Touchdown finds a bug, fixes it, the check passes, and then it makes a picture for the project" width="820"></p>
+<p align="center"><img src="assets/demo.gif" alt="Touchdown runs the tests, fixes the two that fail, and then makes a picture for the project" width="820"></p>
 
 <p align="center"><sub>A real session at real speed.</sub></p>
 
@@ -100,12 +100,14 @@ It fills the window, follows its size, and gives your terminal back when you lea
 |---|---|
 | `Enter` | send. Also while it works: it reads your message at the next step |
 | `Alt+Enter`, or `\` then `Enter` | new line |
+| `↑` `↓`, then `Enter` | choose one of the suggestions |
 | `Esc` | stop |
 | `Esc` `Esc` | go back to an earlier message: the chat, the files, or both |
 | `Shift+Tab` | change the mode |
+| `Ctrl+P` | hide or show the panel with tests and changed files |
 | `@file` | add a file or picture |
 | `/btw why this file?` | ask on the side; the task and its chat stay as they are |
-| `/` | commands: `/model`, `/login`, `/undo`, `/rewind`, `/context`, `/parallel`, `/resume`, `/help` and more |
+| `/` | commands: `/model`, `/login`, `/diff`, `/undo`, `/rewind`, `/context`, `/parallel`, `/resume`, `/help` and more |
 | Mouse wheel, `Page Up`, `Page Down` | scroll |
 | Drag with the mouse | copy text |
 | `Ctrl+D` | leave |
