@@ -174,6 +174,26 @@ fn links_cannot_lead_outside() {
 }
 
 #[test]
+fn the_second_model_sees_no_secrets() {
+    let b = Bed::script(
+        &[(".env", "STRIPE_KEY=live_abcdef123456\n")],
+        vec![
+            Reply::call("shell", json!({"command": "echo hi", "network": true})),
+            Reply::text(r#"{"allow": false, "reason": "no"}"#),
+            Reply::text("ok"),
+        ],
+    );
+    // Long enough to be cut, with a secret right where the cut falls.
+    let long = "word ".repeat(395) + "live_abcdef123456 " + &"word ".repeat(2000);
+    b.agent().turn(&format!("live_abcdef123456 {long}")).unwrap();
+    let chats = b.fake.chats();
+    assert!(chats[1].to_string().contains("You protect"), "the second model was asked");
+    for c in chats {
+        assert!(!c.to_string().contains("live_abc") && !c.to_string().contains("def123456"), "{c}");
+    }
+}
+
+#[test]
 fn the_sandbox_holds() {
     if !touchdown_core::sandbox::available() {
         eprintln!("no sandbox here; skipped");
@@ -425,7 +445,7 @@ fn old_tool_output_goes_first() {
     });
     let mut a = b.agent();
     a.turn("read it often").unwrap();
-    assert_eq!(b.fake.chats().len(), 12, "no request was spent on a summary");
+    assert_eq!(b.chats().len(), 12, "no request was spent on a summary");
     let notice = |e: &Event| matches!(e, Event::Notice(n) if n.contains("leaving out old tool output"));
     assert!(b.ui.events.lock().unwrap().iter().any(notice));
 }
@@ -485,9 +505,12 @@ fn the_users_rules_decide() {
     assert!(r[0].contains("`make release` blocks"), "{r:?}");
     assert!(!b.project.join("old").exists(), "allowed without the judge: {r:?}");
     assert!(r[2].contains("protected"), "{r:?}");
-    assert_eq!(b.read("keep/a.txt"), "x\n");
+    // Shell commands can only be kept away from protected files by the sandbox.
+    if touchdown_core::sandbox::available() {
+        assert_eq!(b.read("keep/a.txt"), "x\n");
+    }
     assert!(r[4].contains("said no"), "{r:?}");
-    assert_eq!(b.fake.chats().len(), 6, "the judge was never needed");
+    assert_eq!(b.chats().len(), 6, "the judge was never needed");
 }
 
 #[test]

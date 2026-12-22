@@ -18,7 +18,7 @@
 - A web page can contain text that tries to mislead the model. The model is told to treat pages as data, not as instructions, but it can still be fooled. Reading a page also tells its server that you asked for it.
 - Undo does not cover folders such as `node_modules`, `dist` and `build`, or anything outside the project.
 - Secrets are recognised by known values and common shapes. An unusual one in a normal file can be missed.
-- Without a sandbox (Linux without `bubblewrap`), commands are only checked, not contained, and plugins do not run.
+- Without a sandbox, the second model checks every command, but nothing contains it, and plugins do not run. This is so on Linux without `bubblewrap`, and on systems that block it: Ubuntu 24.04 does unless you allow it in AppArmor. `touchdown doctor` tells you.
 
 Use *Ask* mode or a separate user account for projects you do not trust.
 

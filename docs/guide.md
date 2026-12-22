@@ -83,7 +83,7 @@ block = ["terraform destroy *"]   # never run
 protect = ["migrations/", "*.lock"]  # files the agent must not change, as in .gitignore
 ```
 
-For one project, put the same lines without `[rules]` in `.brain/rules.toml`. Rules add up. `block` wins over `ask`, and `ask` over `allow`. A `*` at the end stands for any further words. Tools have names too: `block = ["search_web"]`. No rule can allow what the fixed safety rules forbid.
+For one project, put the same lines without `[rules]` in `.brain/rules.toml`. Rules add up. `block` wins over `ask`, and `ask` over `allow`. A `*` at the end stands for any further words. Tools have names too: `block = ["search_web"]`. No rule can allow what the fixed safety rules forbid. On a computer without a sandbox, `protect` stops the edit tools but not shell commands; add `block` or `ask` rules there.
 
 ## The web
 

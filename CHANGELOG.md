@@ -4,6 +4,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## Unreleased
 
+## 0.1.0 - 2026-12-22
+
 First version.
 
 - Agent loop that edits, runs the project's check and fixes failures, with a stronger model as backup

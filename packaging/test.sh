@@ -6,7 +6,7 @@ dist=$(cd "$1" && pwd)
 out=$(cd "$2" && pwd)
 version=$(node -p "require('$out/npm/main/package.json').version")
 name=$(node -p "require('$out/npm/main/package.json').name")
-system=$(node -p '`${process.platform}-${process.arch}`')
+system=$(node -p 'process.platform + "-" + process.arch')
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
