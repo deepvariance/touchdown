@@ -4,6 +4,7 @@ use crate::TermEvent;
 use crate::picture::Picture;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, mpsc};
+use touchdown_core::connect::{self, Connected, Login};
 use touchdown_core::session::{Saved, Session};
 use touchdown_core::trust::{Trust, project_extras};
 use touchdown_core::ui::Status;
@@ -20,6 +21,8 @@ pub enum Msg {
     Done(Result<Outcome, String>),
     /// Something short to show, or an error.
     Say(Result<String, String>),
+    /// A sign-in ended: the provider's id, what came of it, and the agent with its new tools.
+    Connected(String, Result<Connected, String>, Option<Box<Ready>>),
     Cleared,
     /// Went back to an earlier message: what is left, and what to say about it.
     Back(Vec<Message>, String),
@@ -48,6 +51,7 @@ pub enum Job {
     Rewind(String, bool),
     Resume(String),
     Parallel(Vec<String>),
+    Login(Login),
 }
 
 pub struct Link(pub mpsc::Sender<Msg>);
@@ -165,6 +169,46 @@ pub fn spawn(router: Arc<Router>, o: Options, cancel: Cancel, tx: mpsc::Sender<M
                             Msg::Say(Err(e))
                         }
                     }
+                }
+                Job::Login(l) => {
+                    let mut fresh = None;
+                    let r = connect::login(&router, &l, &cancel, |url| {
+                        let t = format!(
+                            "Continue with ChatGPT in your browser. If it did not open, use this address:\n{url}"
+                        );
+                        let _ = tx.send(Msg::Agent(Event::Notice(t)));
+                    });
+                    if r.is_ok() {
+                        if l.id == "tensorfactory" && connect::is_other(&agent.choice) {
+                            agent.choice = "auto".into();
+                        }
+                        // The tools on offer and the secrets to hide depend on the keys, so the agent
+                        // starts again around the same conversation. What the user did not trust stays off.
+                        let o = Options {
+                            dir: dir.clone(),
+                            mode: *agent.tools.mode.read().unwrap(),
+                            check: check.clone(),
+                            resume: Some(agent.session_id().into()),
+                            save,
+                            brief,
+                            servers: vec![],
+                        };
+                        if save {
+                            match Agent::new(router.clone(), link.clone(), cancel.clone(), o) {
+                                Ok(mut new) => {
+                                    new.choice = agent.choice.clone();
+                                    new.inbox = agent.inbox.clone();
+                                    new.usage = agent.usage;
+                                    agent = new;
+                                    // Without the history, because it is on the screen already.
+                                    fresh = Some(Box::new(Ready { history: vec![], ..ready(&agent) }));
+                                }
+                                Err(e) => drop(tx.send(Msg::Say(Err(e)))),
+                            }
+                        }
+                        let _ = tx.send(Msg::Agent(Event::Status(agent.status())));
+                    }
+                    Msg::Connected(l.id, r, fresh)
                 }
                 Job::Undo => Msg::Say(agent.undo()),
                 Job::Clear => match agent.clear() {

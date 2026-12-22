@@ -5,7 +5,7 @@
 
 use crate::media::base64;
 use crate::web::escape;
-use crate::{Error, ErrorKind};
+use crate::{Cancel, Error, ErrorKind};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -169,9 +169,10 @@ const PAGE: &str = "<!doctype html><meta charset=utf-8><title>Touchdown</title><
 
 impl Pending {
     /// Waits for the browser to come back. Returns the parts of the address.
-    fn answer(&self, limit: Duration) -> Result<Vec<(String, String)>, Error> {
+    fn answer(&self, limit: Duration, cancel: &Cancel) -> Result<Vec<(String, String)>, Error> {
         let end = Instant::now() + limit;
         while Instant::now() < end {
+            cancel.check()?;
             let Ok((mut s, _)) = self.listener.accept() else {
                 std::thread::sleep(Duration::from_millis(50));
                 continue;
@@ -209,9 +210,9 @@ impl Pending {
         Err(Error::new(ErrorKind::Auth, "The sign-in took too long. Run `touchdown login chatgpt` again."))
     }
 
-    pub fn finish(self, limit: Duration) -> Result<Account, Error> {
+    pub fn finish(self, limit: Duration, cancel: &Cancel) -> Result<Account, Error> {
         let auth = |m: &str| Error::new(ErrorKind::Auth, m);
-        let parts = self.answer(limit)?;
+        let parts = self.answer(limit, cancel)?;
         let get = |k: &str| parts.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()).unwrap_or_default();
         if get("code").is_empty() {
             return Err(auth(match get("error").as_str() {
@@ -337,13 +338,16 @@ mod tests {
             assert!(ask("/auth/callback?code=evil&state=wrong".into()).contains("400"));
             assert!(ask(format!("/auth/callback?error=access_denied&state={state}")).contains("200"));
         });
-        let e = p.finish(Duration::from_secs(10)).err().unwrap();
+        let e = p.finish(Duration::from_secs(10), &Cancel::default()).err().unwrap();
         assert_eq!(e.message, "The sign-in was cancelled.");
         browser.join().unwrap();
 
         let old = Account { host: "urn:uuid:x".into(), client: "oaiapp_1".into(), ..Default::default() };
         let p = start(&old).unwrap();
+        let stopped = Cancel::default();
+        stopped.stop();
         assert!(p.url.contains("client_id=oaiapp_1") && !p.url.contains("agent_name_hint"));
+        assert!(p.finish(Duration::from_secs(10), &stopped).err().unwrap().kind == ErrorKind::Cancelled);
     }
 
     #[test]

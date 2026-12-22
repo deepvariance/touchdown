@@ -119,6 +119,16 @@ impl Router {
         Ok(c)
     }
 
+    /// Takes over what a sign-in just saved. Options given for this run only, such as the model, stay.
+    pub fn learn(&self) -> Result<()> {
+        let saved = Config::load(&self.home)?;
+        let mut now = self.config.write().unwrap();
+        (now.providers, now.web) = (saved.providers, saved.web);
+        // An old list may belong to another key or address.
+        self.others.lock().unwrap().clear();
+        Ok(())
+    }
+
     pub fn provider(&self, id: &str) -> Result<Provider> {
         if id == "tensorfactory" {
             return Ok(self.tensorfactory());

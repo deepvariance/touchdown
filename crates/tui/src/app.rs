@@ -13,6 +13,7 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 use touchdown_core::agent::{breakdown, side_question};
 use touchdown_core::config::Presets;
+use touchdown_core::connect::{self, Connected, Field, Login};
 use touchdown_core::diff::{Change, DiffLine};
 use touchdown_core::session::Session;
 use touchdown_core::ui::Status;
@@ -22,7 +23,7 @@ use touchdown_models::{Cancel, Kind, Message};
 
 const COMMANDS: &[(&str, &str)] = &[
     ("/model", "switch model"),
-    ("/login", "add another provider or key"),
+    ("/login", "add a provider or key, or web search"),
     ("/undo", "take back the last change"),
     ("/rewind", "go back to an earlier message (esc esc)"),
     ("/btw", "ask something on the side: /btw why this file?"),
@@ -75,6 +76,7 @@ struct Asking {
 
 enum Pick {
     Model,
+    Provider,
     Session,
     /// An earlier message to go back to.
     Point,
@@ -103,6 +105,16 @@ impl Picker {
     }
 }
 
+/// Signing in: one line to fill in after another. Keys never reach the conversation or the input history.
+struct Form {
+    login: Login,
+    /// What is still missing; the first one is being typed.
+    left: Vec<Field>,
+    input: Input,
+    /// What was wrong with the last answer.
+    wrong: String,
+}
+
 pub struct App<W: Write> {
     screen: Screen<W>,
     router: Arc<Router>,
@@ -129,6 +141,7 @@ pub struct App<W: Write> {
     first_text: bool,
     asking: Vec<Asking>,
     picker: Option<Picker>,
+    form: Option<Form>,
     suggest: usize,
     frame: usize,
     leaving: Option<Instant>,
@@ -173,6 +186,7 @@ impl<W: Write> App<W> {
             first_text: true,
             asking: vec![],
             picker: None,
+            form: None,
             suggest: 0,
             frame: 0,
             leaving: None,
@@ -460,8 +474,15 @@ impl<W: Write> App<W> {
                 self.end_work();
                 match r {
                     Ok(s) => self.say(&clean(&s)),
-                    Err(e) => self.say(&red(&clean(&e))),
+                    Err(e) => self.say(&red(&here(&e))),
                 }
+            }
+            Msg::Connected(id, r, fresh) => {
+                if let Some(f) = fresh {
+                    self.status = f.status.clone();
+                    self.ready = Some(*f);
+                }
+                self.connected(&id, r);
             }
             Msg::Cleared => {
                 self.end_work();
@@ -526,17 +547,22 @@ impl<W: Write> App<W> {
                 format!("{} {}", yellow("The check still fails"), dim(&format!("· {}{bill}", time(took))))
             }
             Ok(Outcome::Stopped) => dim(&format!("Stopped · {}{bill}", time(took))),
-            Err(e) => red(&clean(&e)),
+            Err(e) => red(&here(&e)),
         };
         self.say(&line);
+        self.unread();
+        self.queued.clear();
+    }
+
+    fn unread(&mut self) {
         // Anything typed but never read goes back to the box instead of being lost.
         if let Some(rd) = &self.ready {
             let left: Vec<String> = rd.inbox.lock().unwrap().drain(..).collect();
             if !left.is_empty() && self.input.text.is_empty() {
                 self.input.set(&left.join("\n"));
+                self.queued.clear();
             }
         }
-        self.queued.clear();
     }
 
     fn agent(&mut self, e: Event) {
@@ -687,9 +713,10 @@ impl<W: Write> App<W> {
             }
             "model" if args.is_empty() => self.pick_model(),
             "model" => self.use_model(args),
-            "login" | "connect" => self.say(
-                "Leave with Ctrl+D and run `touchdown login` to add a key. Then `touchdown resume` continues here.",
-            ),
+            "login" | "connect" => match args.split_whitespace().next() {
+                Some(id) => self.login(&id.to_lowercase()),
+                None => self.pick_provider(),
+            },
             "undo" => self.send(Job::Undo, "Undoing"),
             "rewind" => self.pick_point(),
             "btw" if args.is_empty() => {
@@ -758,7 +785,8 @@ impl<W: Write> App<W> {
                     "Used {}{} · {} tokens in ({cached}% from cache) · {} out",
                     dollars(self.router.spent()),
                     match (s.price_known, s.plan) {
-                        (_, true) => " (this model uses your ChatGPT plan: https://chatgpt.com/settings/usage)",
+                        (_, true) =>
+                            " (this model uses your ChatGPT plan: https://chatgpt.com/settings/usage)",
                         (true, _) => "",
                         _ => " (plus models without a known price)",
                     },
@@ -895,6 +923,101 @@ impl<W: Write> App<W> {
         self.picker = Some(Picker { what: Pick::Model, all, filter: String::new(), at: 0 });
     }
 
+    fn pick_provider(&mut self) {
+        let ready = self.router.connected();
+        let home = self.router.home();
+        let about = |id: &str, about: &str| match connect::key_from_env(id) {
+            Some((var, _)) => format!("key found in {var}"),
+            None if ready.iter().any(|r| r == id) || home.key(id, None).is_some() => "connected".into(),
+            None => about.to_string(),
+        };
+        let line = |name: &str, about: String| format!("{name:<16} {}", dim(&about));
+        let mut all: Vec<(String, String)> = connect::PROVIDERS
+            .iter()
+            .map(|(id, name, what, _)| (id.to_string(), line(name, about(id, what))))
+            .collect();
+        all.extend(touchdown_models::web::SEARCH.iter().map(|(id, ..)| {
+            let what = if *id == "searxng" { "web search on your own server" } else { "web search" };
+            (id.to_string(), line(id, about(id, what)))
+        }));
+        self.picker = Some(Picker { what: Pick::Provider, all, filter: String::new(), at: 0 });
+    }
+
+    fn login(&mut self, id: &str) {
+        let login = Login { id: id.into(), url: None, key: None };
+        let left = connect::fields(&self.router, id);
+        let wrong = match connect::key_from_env(id).filter(|_| left.contains(&Field::Key)) {
+            Some((var, _)) => format!("{var} is set in your shell and wins over a key saved here."),
+            None => String::new(),
+        };
+        self.form = Some(Form { login, left, input: Input::default(), wrong });
+        self.fill();
+    }
+
+    /// Signs in once nothing is missing.
+    fn fill(&mut self) {
+        let Some(f) = self.form.take_if(|f| f.left.is_empty()) else { return };
+        let what = if f.login.id == "chatgpt" { "Waiting for your browser" } else { "Connecting" };
+        self.send(Job::Login(f.login), what);
+    }
+
+    fn form_key(&mut self, k: KeyEvent) {
+        let f = self.form.as_mut().unwrap();
+        match k.code {
+            KeyCode::Esc => {
+                self.form = None;
+                return;
+            }
+            KeyCode::Enter => {}
+            _ => return edit(&mut f.input, k),
+        }
+        let text = std::mem::take(&mut f.input).text;
+        let text = text.trim();
+        let good = match f.left[0] {
+            Field::Key => connect::read_key(text).map(|k| f.login.key = Some(k)),
+            Field::Address => connect::check_address(text)
+                .or_else(|e| {
+                    // Searches need no key, so your own server may be on the local network.
+                    let own = f.login.id == "searxng" && touchdown_models::web::host(text).is_some();
+                    if own { Ok(()) } else { Err(e) }
+                })
+                .map(|_| {
+                    f.login.url = Some(text.into());
+                    if connect::is_local(text) {
+                        f.left.retain(|l| *l != Field::Key);
+                    }
+                }),
+            Field::Name => {
+                let id = text.to_lowercase();
+                connect::check_name(&id).map(|_| f.login.id = id)
+            }
+        };
+        match good {
+            Ok(()) => {
+                f.wrong.clear();
+                f.left.remove(0);
+                self.fill();
+            }
+            Err(e) => f.wrong = e,
+        }
+    }
+
+    fn connected(&mut self, id: &str, r: Result<Connected, String>) {
+        self.end_work();
+        self.unread();
+        let c = match r {
+            Ok(c) => c,
+            Err(e) => return self.say(&red(&here(&e))),
+        };
+        let detail = c.detail.lines().map(|l| format!("\n{}", dim(&clean(l)))).collect::<String>();
+        self.say(&format!("{} {}{detail}", green("✓"), clean(&c.text)));
+        if !c.models.is_empty() {
+            // Most people add a provider to use it now; Esc keeps the current model.
+            let all = c.models.iter().map(|m| (format!("{id}:{m}"), clean(&format!("{id}:{m}")))).collect();
+            self.picker = Some(Picker { what: Pick::Model, all, filter: String::new(), at: 0 });
+        }
+    }
+
     /// A media model becomes the default for its job; any other model takes over the conversation.
     fn use_model(&mut self, name: &str) {
         let media = self.router.catalog().ok().and_then(|c| {
@@ -962,6 +1085,9 @@ impl<W: Write> App<W> {
                         }
                     }
                     (Some(p), _) => p.filter += t.trim(),
+                    _ if self.form.is_some() => {
+                        self.form.as_mut().unwrap().input.insert(clean(t.trim()).replace('\n', " ").trim())
+                    }
                     _ => self.input.insert(&t),
                 }
             }
@@ -1012,6 +1138,9 @@ impl<W: Write> App<W> {
         }
         if self.picker.is_some() {
             return self.pick(k);
+        }
+        if self.form.is_some() {
+            return self.form_key(k);
         }
         let hints = self.suggestions();
         match k.code {
@@ -1072,7 +1201,7 @@ impl<W: Write> App<W> {
         if let Some(a) = (!self.asking.is_empty()).then(|| self.asking.remove(0)) {
             let _ = a.reply.send(Answer::No(None));
             self.stop();
-        } else if self.picker.take().is_some() {
+        } else if self.picker.take().is_some() || self.form.take().is_some() {
         } else if self.busy.is_some() {
             self.stop();
         } else if !self.input.text.is_empty() {
@@ -1143,6 +1272,7 @@ impl<W: Write> App<W> {
                 let (v, label) = p.shown()[p.at.min(n - 1)].clone();
                 match self.picker.take().unwrap().what {
                     Pick::Model => self.use_model(&v),
+                    Pick::Provider => self.login(&v),
                     Pick::Session => self.send(Job::Resume(v), "Opening"),
                     Pick::Point => {
                         let text = self
@@ -1271,6 +1401,7 @@ impl<W: Write> App<W> {
                 "{} {}",
                 dim(match &p.what {
                     Pick::Model => "Model:",
+                    Pick::Provider => "Connect:",
                     Pick::Session => "Conversation:",
                     Pick::Point => "Go back to before:",
                     Pick::Back(..) => "Take back:",
@@ -1293,6 +1424,39 @@ impl<W: Write> App<W> {
                 f.push(dim("  nothing matches"));
             }
             f.push(dim("  ↑↓ or page keys for more · type to filter · enter to choose · esc to go back"));
+        } else if let Some(form) = &self.form {
+            let name = connect::name(&form.login.id);
+            let (ask, help) = match form.left[0] {
+                Field::Key => (
+                    format!("Paste your {} key", clean(name)),
+                    connect::page(&form.login.id).map(|p| format!("Get a key at {p}")).unwrap_or_default(),
+                ),
+                Field::Address => ("Address".into(), "For example https://models.example.com/v1".into()),
+                Field::Name => ("A short name for it".into(), String::new()),
+            };
+            f.push(format!("{} {}", accent("┃"), bold(&ask)));
+            if !help.is_empty() {
+                f.push(dim(&fit(&format!("  {help}"), cols - 1)));
+            }
+            let secret = form.left[0] == Field::Key;
+            let dots = |s: &str| "•".repeat(s.chars().count());
+            let shown = match secret {
+                true => {
+                    let at = dots(&form.input.text[..form.input.at]).len();
+                    Input::shown(dots(&form.input.text), at)
+                }
+                false => Input::shown(form.input.text.clone(), form.input.at),
+            };
+            let (rows, c) = shown.view(cols - 4);
+            cursor = (f.len() + c.0, c.1 + 2);
+            for (i, r) in rows.iter().enumerate() {
+                f.push(format!("{} {r}", if i == 0 { accent("›") } else { " ".into() }));
+            }
+            if !form.wrong.is_empty() {
+                f.push(red(&format!("  {}", form.wrong)));
+            }
+            let hidden = if secret { "the key stays on this computer · " } else { "" };
+            f.push(dim(&fit(&format!("  {hidden}enter to go on · esc to cancel"), cols - 1)));
         } else {
             let (rows, c) = self.input.view(cols - 4);
             let room = (self.screen.rows / 3).max(3);
@@ -1374,6 +1538,11 @@ fn copy<W: Write>(screen: &mut Screen<W>, text: String) {
     } else {
         screen.send(&format!("\x1b]52;c;{}\x07", touchdown_models::media::base64(text.as_bytes())));
     }
+}
+
+/// Advice for the command line, as it is done inside the app.
+fn here(e: &str) -> String {
+    clean(e).replace("`touchdown login", "`/login")
 }
 
 fn edit(i: &mut Input, k: KeyEvent) {
@@ -1476,7 +1645,7 @@ mod tests {
         out: Shared,
         term: vt100::Parser,
         dir: std::path::PathBuf,
-        _fake: Fake,
+        fake: Fake,
     }
 
     impl Bed {
@@ -1494,8 +1663,7 @@ mod tests {
             o.mode = mode;
             let mut app = App::new(out.clone(), (70, 30), router, o, tx);
             app.start(None);
-            let mut b =
-                Bed { app, rx, out, term: vt100::Parser::new(size(30), size(70), 500), dir, _fake: fake };
+            let mut b = Bed { app, rx, out, term: vt100::Parser::new(size(30), size(70), 500), dir, fake };
             b.until(|a| a.ready.is_some());
             b
         }
@@ -1683,6 +1851,56 @@ mod tests {
         assert!(each < Duration::from_millis(5), "{each:?} per key");
         b.app.handle(Msg::Term(Term::Resize(40, 20)));
         b.app.draw();
+    }
+
+    #[test]
+    fn signs_in_without_leaving() {
+        let refuse = |code| Reply::Raw(code, r#"{"error":{"message":"no"}}"#.into());
+        let answers = vec![Reply::text("hello"), refuse(401), refuse(400), Reply::text("still here")];
+        let mut b = Bed::new("login", answers, Mode::Ask);
+        let enter = |b: &mut Bed, s: &str| {
+            b.write(s);
+            b.key(KeyCode::Enter);
+        };
+        enter(&mut b, "hi");
+        b.until(|a| a.busy.is_none());
+        let session = b.app.status.session.clone();
+        let saved = b.dir.join("home/keys.toml");
+        let key = "tf_brand_new_key_123";
+        for good in [false, true] {
+            enter(&mut b, "/login");
+            assert!(b.see().contains("Ollama"), "{}", b.see());
+            enter(&mut b, "tensorf");
+            b.app.handle(Msg::Term(Term::Paste(format!("{key}\n"))));
+            b.app.draw();
+            let s = b.see();
+            assert!(s.contains("Paste your TensorFactory key") && s.contains(&"•".repeat(key.len())), "{s}");
+            b.key(KeyCode::Enter);
+            b.until(|a| a.form.is_none() && a.busy.is_none());
+            let s = b.see();
+            assert!(s.contains(if good { "TensorFactory is ready" } else { "not accepted" }), "{s}");
+            assert_eq!(std::fs::read_to_string(&saved).unwrap_or_default().contains(key), good);
+        }
+        // The same conversation goes on, also with a provider of one's own.
+        enter(&mut b, "and now?");
+        b.until(|a| a.busy.is_none());
+        let s = b.see();
+        assert!(s.contains("› hi") && s.contains("still here") && !s.contains(key), "{s}");
+        enter(&mut b, "/login work");
+        enter(&mut b, "http://far.example/v1");
+        assert!(b.see().contains("must start with https://"), "{}", b.see());
+        let url = b.fake.url.clone();
+        enter(&mut b, &url);
+        b.until(|a| a.picker.is_some());
+        assert!(b.see().contains("work is ready"), "{}", b.see());
+        enter(&mut b, "best");
+        b.until(|a| a.busy.is_none());
+        assert!(b.see().contains("Using work:t/best") || b.app.status.choice == "work:t/best", "{}", b.see());
+        assert_eq!((b.app.status.session.clone(), b.app.mode), (session, Mode::Ask));
+        enter(&mut b, "/login openai");
+        b.key(KeyCode::Esc);
+        assert!(b.app.form.is_none() && b.see().contains("ask mode"));
+        assert_eq!(here("Run `touchdown login openai`."), "Run `/login openai`.");
     }
 
     #[test]

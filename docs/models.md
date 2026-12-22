@@ -13,7 +13,7 @@ Any model id works too: `touchdown -m z-ai/glm-5.3`. Part of the name is enough 
 
 ## Adding a provider
 
-`touchdown login` shows the list: choose one, paste its key, done. The key is checked before it is saved. To skip the list:
+`touchdown login` shows the list: choose one, paste its key, done. The key is checked before it is saved. Inside the app, `/login` does the same without ending your conversation. To skip the list:
 
 ```sh
 touchdown login tensorfactory

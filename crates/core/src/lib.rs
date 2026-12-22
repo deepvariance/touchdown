@@ -5,6 +5,7 @@ pub mod agent;
 pub mod bench;
 pub mod checkpoint;
 pub mod config;
+pub mod connect;
 pub mod diff;
 pub mod git;
 pub mod hooks;

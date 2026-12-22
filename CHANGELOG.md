@@ -6,6 +6,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## 0.1.1 - 2026-12-22
 
+- `/login` works inside the app: choose a provider or a search service, paste its key, and go on in the same conversation. The key is shown as dots and never becomes part of the chat
 - Fixed: when a second model checked a risky command, a secret that you had typed in your own message was sent along. It is now hidden there too
 - `touchdown doctor` explains why the sandbox may be missing on systems such as Ubuntu 24.04
 - Benchmarks against ten other agents, and of memory per session

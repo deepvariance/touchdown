@@ -105,7 +105,7 @@ It fills the window, follows its size, and gives your terminal back when you lea
 | `Shift+Tab` | change the mode |
 | `@file` | add a file or picture |
 | `/btw why this file?` | ask on the side; the task and its chat stay as they are |
-| `/` | commands: `/model`, `/undo`, `/rewind`, `/context`, `/parallel`, `/resume`, `/help` and more |
+| `/` | commands: `/model`, `/login`, `/undo`, `/rewind`, `/context`, `/parallel`, `/resume`, `/help` and more |
 | Mouse wheel, `Page Up`, `Page Down` | scroll |
 | Drag with the mouse | copy text |
 | `Ctrl+D` | leave |
@@ -190,7 +190,7 @@ The method, all details and more measurements are in [docs/benchmark.md](docs/be
 
 ## Models and providers
 
-`touchdown login` shows the list. Choose one, paste its key, done. The key is checked before it is saved, in a file that only you can read.
+`touchdown login` shows the list. Choose one, paste its key, done. The key is checked before it is saved, in a file that only you can read. In the app, `/login` does the same without ending your conversation.
 
 | Provider | Skip the list with |
 |---|---|

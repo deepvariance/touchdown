@@ -13,6 +13,11 @@ pub struct Input {
 }
 
 impl Input {
+    /// Something to draw with `view`, such as dots in place of a key.
+    pub fn shown(text: String, at: usize) -> Input {
+        Input { text, at, ..Default::default() }
+    }
+
     pub fn set(&mut self, s: &str) {
         self.text = s.into();
         self.at = s.len();

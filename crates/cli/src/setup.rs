@@ -5,11 +5,11 @@ use crate::{Args, Res, ok};
 use std::io::{IsTerminal, Read, Write};
 use std::path::Path;
 use std::process::Command;
-use touchdown_core::config::{Config, Home, ProviderConfig, project_root};
-use touchdown_core::router::{Level, Router, builtin};
+use touchdown_core::config::{Config, Home, project_root};
+use touchdown_core::connect::{self, Connected, PROVIDERS, key_from_env};
+use touchdown_core::router::{Level, Router};
 use touchdown_core::{account, sandbox};
-use touchdown_models::{Cancel, Catalog, ErrorKind, Kind, Provider, Secret, Wire, login as sign_in};
-use touchdown_models::{chatgpt, web};
+use touchdown_models::{Cancel, Provider, Secret, login as sign_in};
 use touchdown_tui::style::{bold, clean, dim, green, red, yellow};
 
 /// Asks a yes or no question. Without a terminal the answer is no.
@@ -26,34 +26,6 @@ pub fn yes(question: &str, default: bool) -> bool {
         "y" | "yes" => true,
         _ => false,
     }
-}
-
-/// Providers offered by `touchdown login`: id, name, explanation, page that gives out keys.
-const PROVIDERS: &[(&str, &str, &str, &str)] = &[
-    (
-        "tensorfactory",
-        "TensorFactory",
-        "every kind of model with one key",
-        "https://tensorfactory.ai/settings/keys",
-    ),
-    ("chatgpt", "ChatGPT", "use your ChatGPT plan, no key", ""),
-    ("openai", "OpenAI", "", "https://platform.openai.com/api-keys"),
-    ("anthropic", "Anthropic", "", "https://console.anthropic.com/settings/keys"),
-    ("google", "Google Gemini", "", "https://aistudio.google.com/apikey"),
-    ("openrouter", "OpenRouter", "", "https://openrouter.ai/settings/keys"),
-    ("deepseek", "DeepSeek", "", "https://platform.deepseek.com/api_keys"),
-    ("groq", "Groq", "", "https://console.groq.com/keys"),
-    ("mistral", "Mistral", "", "https://console.mistral.ai/api-keys"),
-    ("xai", "xAI", "", "https://console.x.ai"),
-    ("ollama", "Ollama", "models on this computer, no key", ""),
-    ("lmstudio", "LM Studio", "models on this computer, no key", ""),
-    ("other", "Other", "any address that speaks the OpenAI format", ""),
-];
-
-fn key_from_env(id: &str) -> Option<(String, Secret)> {
-    let var = format!("{}_API_KEY", id.to_uppercase().replace('-', "_"));
-    let key = std::env::var(&var).ok().filter(|v| !v.trim().is_empty())?;
-    Some((var, Secret::new(key)))
 }
 
 /// Takes a key from a `.env` file, a pipe, the environment or a hidden prompt.
@@ -78,8 +50,7 @@ fn read_key(a: &Args, id: &str) -> Result<(Secret, bool), String> {
             named.or_else(|| (keys.len() == 1).then_some(0)).ok_or(format!("{file} has no key for {id}"))?;
         return Ok((Secret::new(keys.swap_remove(at).1), true));
     }
-    let known = PROVIDERS.iter().find(|p| p.0 == id);
-    let name = known.map_or(id, |p| p.1);
+    let name = connect::name(id);
     let s = if !std::io::stdin().is_terminal() {
         let mut s = String::new();
         std::io::stdin().read_to_string(&mut s).map_err(|e| e.to_string())?;
@@ -89,17 +60,12 @@ fn read_key(a: &Args, id: &str) -> Result<(Secret, bool), String> {
             println!("{}", dim(&format!("Using the {name} key in {var}.")));
             return Ok((key, false));
         }
-        if let Some(page) = known.map(|p| p.3).filter(|p| !p.is_empty()) {
+        if let Some(page) = connect::page(id) {
             println!("{}", dim(&format!("  Get a key at {page}")));
         }
         ask(&format!("Paste your {name} key:"), true)?
     };
-    let k = Secret::new(s);
-    if k.expose().is_empty() || k.expose().contains(char::is_whitespace) {
-        Err("That does not look like a key. Nothing was saved.".into())
-    } else {
-        Ok((k, true))
-    }
+    Ok((connect::read_key(&s)?, true))
 }
 
 /// `touchdown login`: choose a provider, paste a key, done.
@@ -124,50 +90,43 @@ pub fn login(home: &Home, a: &Args) -> Res {
     match id.as_str() {
         "tensorfactory" => tensorfactory(home, a),
         "chatgpt" => with_chatgpt(home),
-        s if web::SEARCH.iter().any(|x| x.0 == s) => search(home, a, s),
-        _ => connect(home, a, &id),
+        s if connect::is_search(s) => search(home, a, s),
+        _ => other(home, a, &id),
     }
+}
+
+fn router(home: &Home) -> Result<Router, String> {
+    // Loaded fresh: options given for this one command must not become permanent settings.
+    Ok(Router::new(home.clone(), Config::load(home)?))
+}
+
+fn report(c: &Connected) {
+    println!("{} {}", green("✓"), clean(&c.text));
+    c.detail.lines().for_each(|l| println!("{}", dim(&format!("  {}", clean(l)))));
+}
+
+/// Without TensorFactory there is nothing `auto` could pick from, so the user picks a model.
+fn first_model(home: &Home, id: &str, c: &Connected) -> Res {
+    let needed = home.key("tensorfactory", None).is_none();
+    if !needed || c.models.is_empty() || !std::io::stdin().is_terminal() {
+        let example = c.models.first().map_or("<model>", String::as_str);
+        println!("Use one with: touchdown -m {id}:{}", clean(example));
+        return ok();
+    }
+    let list: Vec<(String, String)> = c.models.iter().map(|m| (m.clone(), String::new())).collect();
+    let at = choose("Which model should Touchdown use?", &list)?;
+    let mut config = Config::load(home)?;
+    config.model = format!("{id}:{}", c.models[at]);
+    config.save(home)?;
+    println!("{} Using {}. Change it any time with /model.", green("✓"), clean(&config.model));
+    ok()
 }
 
 fn tensorfactory(home: &Home, a: &Args) -> Res {
     let (key, save) = if a.has("browser") { (browser()?, true) } else { read_key(a, "tensorfactory")? };
-    Provider::tensorfactory(Some(key.clone())).test_key().map_err(refused)?;
-    if save {
-        home.save_key("tensorfactory", Some(&key))?;
-    }
-    // A model of another provider chosen earlier would leave the new key unused.
-    let mut config = Config::load(home)?;
-    if config.model.contains(':') {
-        config.model = Config::default().model;
-        config.save(home)?;
-        println!("{}", dim("Models are chosen automatically again. Change that with /model."));
-    }
-    let found = Router::new(home.clone(), config).refresh().map(|c| {
-        let kinds: Vec<String> = Kind::ALL
-            .iter()
-            .map(|k| (c.of(*k).count(), k.title().to_lowercase()))
-            .filter(|(n, _)| *n > 0)
-            .map(|(n, t)| format!("{n} {t}"))
-            .collect();
-        (c.models.len(), kinds.join(", "))
-    });
-    match found {
-        Ok((n, kinds)) => {
-            println!("{} TensorFactory is ready with {n} models.", green("✓"));
-            println!("{}", dim(&format!("  {kinds}. See them all with: touchdown models")));
-        }
-        Err(_) => println!("{} TensorFactory is ready.", green("✓")),
-    }
+    report(&connect::tensorfactory(&router(home)?, &key, save)?);
+    println!("{}", dim("  See all models with: touchdown models"));
     ok()
-}
-
-fn refused(e: touchdown_models::Error) -> String {
-    match e.kind {
-        ErrorKind::Auth | ErrorKind::Invalid | ErrorKind::Refused => {
-            "The key was not accepted, so it was not saved. Copy it again and retry.".into()
-        }
-        _ => format!("The key could not be checked, so it was not saved: {}", e.message),
-    }
 }
 
 /// Signs in on the TensorFactory page instead of pasting a key.
@@ -182,96 +141,49 @@ fn browser() -> Result<Secret, String> {
         .map_err(|e| e.message)?;
     println!("Your code is {}", bold(&clean(&p.code)));
     println!("Check that it matches in your browser, then approve it:\n  {}", clean(&p.url));
-    open_page(&p.url);
+    connect::open_page(&p.url);
     println!("{}", dim("Waiting…"));
     sign_in::wait(&open, &mut p, &Cancel::default()).map_err(|e| e.message)
 }
 
-fn open_page(url: &str) {
-    let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
-    let quiet = std::process::Stdio::null;
-    let _ = Command::new(opener).arg(url).stdout(quiet()).stderr(quiet()).spawn();
-}
-
-/// "Sign in with ChatGPT": the user's plan pays, and OpenAI's page asks for the permission.
 fn with_chatgpt(home: &Home) -> Res {
     if !std::io::stdin().is_terminal() {
         return Err("Signing in with ChatGPT needs a terminal and a browser on this computer.".into());
     }
-    let p = chatgpt::start(&account::load(home)).map_err(|e| e.message)?;
-    println!("Continue with ChatGPT in your browser. If it did not open, use this address:\n  {}", p.url);
-    open_page(&p.url);
-    println!("{}", dim("Waiting… Ctrl+C stops."));
-    let new = p.finish(std::time::Duration::from_secs(600)).map_err(|e| e.message)?;
-    account::save(home, &new)?;
-    let router = Router::new(home.clone(), Config::load(home)?);
-    let models = router.other_catalog("chatgpt")?.models;
-    println!("{} Signed in with ChatGPT: {} models.", green("✓"), models.len());
-    println!("{}", dim("  Using ChatGPT plan. See and manage its usage: https://chatgpt.com/settings/usage"));
-    if home.key("tensorfactory", None).is_some() || models.is_empty() {
-        let example = models.first().map_or("<model>", |m| m.id.as_str());
-        println!("Use one with: touchdown -m chatgpt:{}", clean(example));
-        return ok();
-    }
-    let list: Vec<(String, String)> = models.iter().map(|m| (m.id.clone(), String::new())).collect();
-    let at = choose("Which model should Touchdown use?", &list)?;
-    let mut config = Config::load(home)?;
-    config.model = format!("chatgpt:{}", list[at].0);
-    config.save(home)?;
-    println!("{} Using {}. Change it any time with /model.", green("✓"), clean(&config.model));
-    ok()
+    let c = connect::chatgpt(&router(home)?, &Cancel::default(), |url| {
+        println!("Continue with ChatGPT in your browser. If it did not open, use this address:\n  {url}");
+        println!("{}", dim("Waiting… Ctrl+C stops."));
+    })?;
+    report(&c);
+    first_model(home, "chatgpt", &c)
 }
 
-/// A key for web searches. The first search shows whether it works, because each one may cost money.
 fn search(home: &Home, a: &Args, id: &str) -> Res {
-    let mut config = Config::load(home)?;
-    if id == "searxng" {
+    let router = router(home)?;
+    let c = if id == "searxng" {
         let url = match a.get("url") {
             Some(u) => u.to_string(),
             None if std::io::stdin().is_terminal() => ask("Address of your SearXNG server:", false)?,
             None => return Err("Where is it? Add --url https://…".into()),
         };
-        web::host(&url).ok_or("That is not a web address.")?;
-        config.web.url = url.trim_end_matches('/').into();
+        connect::search(&router, id, Some(&url), None, false)?
     } else {
-        let page = web::SEARCH.iter().find(|s| s.0 == id).map_or("", |s| s.2);
-        println!("{}", dim(&format!("  Get a key at {page}")));
         let (key, save) = read_key(a, id)?;
-        if save {
-            home.save_key(id, Some(&key))?;
-        }
-        config.web.url.clear();
-    }
-    config.web.search = id.into();
-    config.save(home)?;
-    println!(
-        "{} Touchdown can now search the web with {id}. What it searches for goes to that service.",
-        green("✓")
-    );
+        connect::search(&router, id, None, Some(&key), save)?
+    };
+    report(&c);
     ok()
 }
 
-fn connect(home: &Home, a: &Args, id: &str) -> Res {
-    let asked = std::io::stdin().is_terminal();
-    let (id, url) = if id == "other" && asked {
+fn other(home: &Home, a: &Args, id: &str) -> Res {
+    let (id, url) = if id == "other" && std::io::stdin().is_terminal() {
         let url = ask("Address, such as https://models.example.com/v1:", false)?;
         (ask("A short name for it:", false)?.to_lowercase(), Some(url))
     } else {
         (id.to_string(), a.get("url").map(String::from))
     };
-    let id = id.as_str();
-    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
-        return Err("Provider names use letters, digits and `-`.".into());
-    }
-    // Loaded fresh: options given for this one command must not become permanent settings.
-    let mut config = Config::load(home)?;
-    let mut conf = match (url, config.providers.get(id).cloned().or_else(|| builtin(id))) {
-        (Some(u), old) => {
-            ProviderConfig { base_url: u.trim_end_matches('/').into(), ..old.unwrap_or_default() }
-        }
-        (None, Some(old)) => old,
-        (None, None) => return Err(format!("Where is {id}? Add --url https://…/v1")),
-    };
+    let router = router(home)?;
+    let mut conf = connect::settings(&router, &id, url.as_deref())?;
     if let Some(f) = a.get("format") {
         if !matches!(f, "openai" | "anthropic") {
             return Err("--format is openai or anthropic".into());
@@ -283,61 +195,11 @@ fn connect(home: &Home, a: &Args, id: &str) -> Res {
     conf.context = number("context")?.map(|n| n as u64).or(conf.context);
     conf.input_price = number("input-price")?.or(conf.input_price);
     conf.output_price = number("output-price")?.or(conf.output_price);
-    let local = ["http://localhost", "http://127.0.0.1"]
-        .iter()
-        .any(|l| conf.base_url.strip_prefix(l).is_some_and(|r| r.is_empty() || r.starts_with([':', '/'])));
-    let mut key = None;
-    if !local {
-        if !conf.base_url.starts_with("https://") {
-            return Err("The address must start with https://, or your key could be read by others.".into());
-        }
-        key = Some(read_key(a, id)?);
-    }
-    let wire = if conf.format == "anthropic" { Wire::Anthropic } else { Wire::OpenAi };
-    let p = Provider {
-        id: id.into(),
-        wire,
-        base_url: conf.base_url.clone(),
-        key: key.as_ref().map(|k| k.0.clone()),
-    };
-    let models = match Catalog::fetch(&p) {
-        Ok(c) => {
-            // OpenRouter shows its list to everyone, so the list says nothing about the key.
-            if id == "openrouter" {
-                p.test_key().map_err(refused)?;
-            }
-            c.models
-        }
-        Err(_) if local => {
-            return Err(format!("Nothing answers at {}. Start it, then retry.", conf.base_url));
-        }
-        // Some servers have no list; others are only known to work once a model is used.
-        Err(e) if e.kind == ErrorKind::Invalid && builtin(id).is_none() => vec![],
-        Err(e) => return Err(refused(e)),
-    };
-    if let Some((k, true)) = &key {
-        home.save_key(id, Some(k))?;
-    }
-    config.providers.insert(id.into(), conf);
-    println!("{} {id} is ready: {} models.", green("✓"), models.len());
-    let list: Vec<(String, String)> = models
-        .iter()
-        .filter(|m| m.kind == Kind::Language && m.tools)
-        .map(|m| (m.id.clone(), String::new()))
-        .collect();
-    // Without TensorFactory there is nothing `auto` could pick from.
-    let needed = home.key("tensorfactory", None).is_none();
-    if asked && needed && !list.is_empty() {
-        config.save(home)?;
-        let at = choose("Which model should Touchdown use?", &list)?;
-        config.model = format!("{id}:{}", list[at].0);
-        println!("{} Using {}. Change it any time with /model.", green("✓"), clean(&config.model));
-    } else {
-        let example = list.first().map_or("<model>", |m| m.0.as_str());
-        println!("Use one with: touchdown -m {id}:{}", clean(example));
-    }
-    config.save(home)?;
-    ok()
+    let key = if connect::is_local(&conf.base_url) { None } else { Some(read_key(a, &id)?) };
+    let save = key.as_ref().is_some_and(|k| k.1);
+    let c = connect::provider(&router, &id, conf, key.as_ref().map(|k| &k.0), save)?;
+    report(&c);
+    first_model(home, &id, &c)
 }
 
 pub fn logout(home: &Home, id: &str) -> Res {
