@@ -47,8 +47,23 @@ pub fn git(dir: &PathBuf, args: &[&str]) -> String {
     String::from_utf8_lossy(&o.stdout).into_owned()
 }
 
+fn no_sandbox_question(chat: &Value) -> bool {
+    chat["messages"].to_string().contains("this computer has no sandbox to run it in")
+}
+
 impl Bed {
-    pub fn new(files: &[(&str, &str)], script: impl FnMut(&Value) -> Reply + Send + 'static) -> Bed {
+    /// The chat requests that every computer sends, with or without a sandbox.
+    pub fn chats(&self) -> Vec<Value> {
+        self.fake.chats().into_iter().filter(|c| !no_sandbox_question(c)).collect()
+    }
+
+    /// Without a sandbox, as on Ubuntu 24.04, the second model sees every command. It then says yes here,
+    /// so that scripts need to answer only the questions that come up everywhere.
+    pub fn new(files: &[(&str, &str)], mut script: impl FnMut(&Value) -> Reply + Send + 'static) -> Bed {
+        let script = move |v: &Value| match no_sandbox_question(v) {
+            true => Reply::text("{\"allow\": true, \"reason\": \"test\"}"),
+            false => script(v),
+        };
         static N: AtomicU32 = AtomicU32::new(0);
         let dir = std::env::temp_dir().join(format!(
             "td-core-{}-{}",

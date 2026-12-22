@@ -550,10 +550,12 @@ impl Tools {
             .target(&judge, Level::Fast)
             .or_else(|_| self.router.target(&main, Level::Fast))
             .ok()?;
+        // Secrets go first: a cut could leave half of one, which nothing would recognise.
+        let short = |t: &str| middle_cut(&self.redactor.clean(t), 4000);
         let ask = format!(
             "User's request:\n{}\n\nThe agent wants to run ({why}):\n{}",
-            middle_cut(&self.request.lock().unwrap(), 4000),
-            self.redactor.clean(&middle_cut(action, 4000))
+            short(&self.request.lock().unwrap()),
+            short(action)
         );
         let req = Request {
             model: &t.info.id,

@@ -47,8 +47,8 @@ cargo install --path crates/cli --locked
 | System | State |
 |---|---|
 | macOS, Apple silicon | Works and is tested |
-| macOS, Intel | Built for releases, not tested by hand yet |
-| Linux, x64 and arm64 | Written, not tested by hand yet. Needs `bubblewrap` for the sandbox |
+| macOS, Intel | Tested automatically, not by hand yet |
+| Linux, x64 and arm64 | Tested automatically, not by hand yet. Needs `bubblewrap` for the sandbox; Ubuntu 24.04 [blocks it by default](docs/security.md#what-does-not) |
 | Windows | Not supported yet |
 
 ## Quick start

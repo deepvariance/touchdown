@@ -383,7 +383,7 @@ pub fn doctor(router: &Router, dir: &Path) -> Res {
         if sandbox::available() {
             Ok("commands run in a sandbox".into())
         } else {
-            Err("not available, so commands are checked one by one and plugins are off. On Linux, install bubblewrap.".into())
+            Err("not available, so commands are checked one by one and plugins are off. On Linux, install bubblewrap; some systems, such as Ubuntu 24.04, also block it.".into())
         },
         "sandbox",
         false,

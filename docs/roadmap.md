@@ -4,7 +4,7 @@ Version 0.1 has the full loop, `.brain`, all providers, media, going back, web p
 
 ## Next
 
-- Test on Linux by hand, and on Intel Macs
+- Test on Linux and Intel Macs by hand; so far only automatic tests run there
 - A benchmark with hundreds of varied, harder tasks from real projects
 - Try every provider, the ChatGPT sign-in and the search services with real accounts. So far TensorFactory is tested live; the rest is tested against copies of their formats
 - Try `touchdown acp` by hand in Zed and other editors
