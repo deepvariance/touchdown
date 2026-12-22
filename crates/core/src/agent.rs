@@ -1,0 +1,825 @@
+//! The loop: ask the model, run its tools, check the result, repeat until it works.
+
+use crate::checkpoint::Checkpoints;
+use crate::config::{Mode, project_root};
+use crate::hooks::{self, Hooks};
+use crate::redact::Redactor;
+use crate::router::{Level, Router, Target};
+use crate::rules::Rules;
+use crate::session::{Point, Session, close_open_calls};
+use crate::text::{head, one_line};
+use crate::tools::{Setup, Tools};
+use crate::trust::{Trust, project_extras};
+use crate::ui::{Event, Status, Ui};
+use crate::{Result, mcp, plugins, prompt, sandbox, skills};
+use serde_json::json;
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+use touchdown_brain::Brain;
+use touchdown_models::media::{base64, sniff};
+use touchdown_models::{Cancel, Delta, ErrorKind, Image, Message, Reply, Request, ToolSpec, Usage};
+
+const MAX_STEPS: usize = 250;
+
+pub struct Options {
+    pub dir: PathBuf,
+    pub mode: Mode,
+    /// Overrides the check command found in the project. `Some("")` turns checks off.
+    pub check: Option<String>,
+    pub resume: Option<String>,
+    /// Keep the conversation on disk.
+    pub save: bool,
+    /// Give the model the project summary (off only to measure its effect).
+    pub brief: bool,
+    /// Tool servers on top of the user's own, for example from an editor.
+    pub servers: Vec<mcp::ServerConfig>,
+}
+
+impl Options {
+    pub fn new(dir: impl Into<PathBuf>) -> Self {
+        Options {
+            dir: dir.into(),
+            mode: Mode::Auto,
+            check: None,
+            resume: None,
+            save: true,
+            brief: true,
+            servers: vec![],
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// Finished, and the check passed.
+    Passed,
+    /// Finished; there was nothing to check.
+    Finished,
+    /// Finished, but the check still fails.
+    Failing,
+    Stopped,
+}
+
+pub struct Agent {
+    pub tools: Arc<Tools>,
+    pub choice: String,
+    pub usage: Usage,
+    pub steps: usize,
+    /// Messages typed while the agent works; read before the next step.
+    pub inbox: Arc<Mutex<VecDeque<String>>>,
+    system: String,
+    history: Vec<Message>,
+    session: Session,
+    undo: Option<Arc<Checkpoints>>,
+    level: Level,
+    context_used: u64,
+    warned: bool,
+    /// What the user asked so far, in their words. Survives shortening.
+    asked: Vec<String>,
+    /// The files the last turn changed.
+    pub changed: Vec<String>,
+    /// Files and pictures that come with the next request, for example from an editor.
+    pub attached: (String, Vec<Image>),
+    greeted: bool,
+}
+
+/// Why the conversation gets shorter.
+#[derive(Clone, Copy, PartialEq)]
+enum Why {
+    Asked,
+    Full,
+    /// The model said it is too long, whatever our own count says.
+    Refused,
+}
+
+impl Agent {
+    pub fn new(router: Arc<Router>, ui: Arc<dyn Ui>, cancel: Cancel, o: Options) -> Result<Agent> {
+        let root = project_root(&o.dir)?;
+        let home = router.home().clone();
+        home.create()?;
+        let mut brain = Brain::open(&root, &home.0).map_err(|e| format!("could not open .brain: {e}"))?;
+        if brain.ignored_foreign {
+            ui.event(Event::Notice(
+                "This project came with a .brain folder made elsewhere. It is being ignored.".into(),
+            ));
+        }
+        brain.refresh().map_err(|e| format!("could not read the project: {e}"))?;
+
+        // A project's own programs and skills stay off until the user accepts them.
+        let trusted = project_extras(&root).is_none_or(|x| Trust(&home).has(&x.name, &x.print));
+        let plugins = plugins::installed(&home);
+        for p in plugins.iter().filter(|p| !p.accepted) {
+            ui.event(Event::Notice(format!(
+                "Plugin {0} changed since you accepted it, so it is off. Run `touchdown plugin accept {0}`.",
+                p.name
+            )));
+        }
+        let mut lists = vec![skills::find(&home.path("skills"))];
+        lists.extend(plugins.iter().filter(|p| p.accepted).map(|p| skills::find(&p.folder.join("skills"))));
+        let mut servers = mcp::read(&home.path("mcp.json"))?;
+        servers.extend(o.servers);
+        let mut hook_list = hooks::read(&home.path("hooks.json"), false)?;
+        if trusted {
+            hook_list.extend(hooks::read(&root.join(".touchdown/hooks.json"), true)?);
+            lists.push(skills::in_project(&root));
+            servers.extend(mcp::read(&root.join(".mcp.json"))?);
+        }
+        let skills = skills::merge(lists);
+        let (servers, failed) = mcp::start_all(&servers, &root);
+        failed.into_iter().for_each(|f| ui.event(Event::Notice(format!("Tool server not started. {f}"))));
+
+        let check = match o.check {
+            Some(c) => Some(c),
+            None => std::fs::read_to_string(brain.dir().join("check"))
+                .ok()
+                .or_else(|| touchdown_brain::check_command(&root)),
+        }
+        .map(|c| c.trim().to_string())
+        .filter(|c| !c.is_empty());
+        let media = router.tensorfactory().key.is_some();
+        let brief = if o.brief { brain.brief(7000) } else { "(not available)\n".into() };
+        let mut keys: Vec<String> = router
+            .connected()
+            .iter()
+            .filter_map(|id| Some(router.provider(id).ok()?.key?.expose().into()))
+            .collect();
+        keys.extend(router.tensorfactory().key.map(|k| k.expose().to_string()));
+        let redactor = Redactor::new(&root, keys);
+        let fresh = redactor.clean(&prompt::system(&prompt::Parts {
+            root: &root,
+            brief: &brief,
+            check: check.as_deref(),
+            skills: &skills,
+            sandbox: sandbox::available(),
+            media,
+        }));
+        let (session, system, history) = match &o.resume {
+            Some(id) => Session::open(brain.dir(), id)?,
+            None if o.save => (Session::create(brain.dir(), &fresh)?, fresh, vec![]),
+            None => (Session::unsaved(), fresh, vec![]),
+        };
+        // Rules in the project itself would let a stranger's code allow things, so they live in `.brain`.
+        let rules = router.config.read().unwrap().rules.clone();
+        let rules = rules.and(Rules::read(&brain.dir().join("rules.toml"))?);
+        let asked = Session::points(brain.dir(), &session.id).into_iter().map(|p| p.text).collect();
+        let hooks = Hooks { list: hook_list, session: session.id.clone().into(), root: root.clone() };
+        let undo_folder = home.path("undo").join(crate::trust::fingerprint_text(&root.to_string_lossy()));
+        let tools = Tools::new(Setup {
+            undo: Checkpoints::open(&root, &undo_folder).map(Arc::new),
+            root,
+            brain,
+            router: router.clone(),
+            redactor,
+            ui,
+            cancel,
+            mode: o.mode,
+            skills,
+            servers,
+            plugins,
+            check,
+            media,
+            hooks,
+            rules,
+        })?;
+        let choice = router.config.read().unwrap().model.clone();
+        Ok(Agent {
+            undo: tools.undo.clone(),
+            tools: Arc::new(tools),
+            choice,
+            usage: Usage::default(),
+            steps: 0,
+            inbox: Default::default(),
+            system,
+            history,
+            session,
+            level: Level::Balanced,
+            context_used: 0,
+            warned: false,
+            asked,
+            changed: vec![],
+            attached: Default::default(),
+            greeted: false,
+        })
+    }
+
+    pub fn session_id(&self) -> &str {
+        &self.session.id
+    }
+
+    pub fn history(&self) -> &[Message] {
+        &self.history
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.tools.root
+    }
+
+    fn ui(&self) -> &dyn Ui {
+        &*self.tools.ui
+    }
+
+    fn notice(&self, s: impl Into<String>) {
+        self.ui().event(Event::Notice(s.into()));
+    }
+
+    fn push(&mut self, m: Message) {
+        self.session.add(&m);
+        self.history.push(m);
+    }
+
+    pub fn target(&self) -> Result<Target> {
+        self.tools.router.target(&self.choice, self.level)
+    }
+
+    /// Starts over with an empty conversation in a new session file.
+    pub fn clear(&mut self) -> Result<()> {
+        self.session = Session::create(self.tools.brain.lock().unwrap().dir(), &self.system)?;
+        *self.tools.hooks.session.lock().unwrap() = self.session.id.clone();
+        self.history.clear();
+        self.asked.clear();
+        self.context_used = 0;
+        Ok(())
+    }
+
+    /// The user's earlier requests, oldest first.
+    pub fn points(&self) -> Vec<Point> {
+        Session::points(self.tools.brain.lock().unwrap().dir(), &self.session.id)
+    }
+
+    /// Goes back to just before that request: the conversation, and with `files` also the project.
+    /// Returns the files that were put back.
+    pub fn rewind(&mut self, id: &str, files: bool) -> Result<Vec<String>> {
+        let points = self.points();
+        let at = points.iter().position(|p| p.id == id).ok_or("That message is not here any more.")?;
+        let mut back = vec![];
+        // Files first: if they cannot go back, the conversation stays too.
+        if files {
+            let ids: Vec<String> = points[at..].iter().map(|p| p.id.clone()).collect();
+            back = self.undo.as_ref().ok_or("Going back needs git, which is not installed.")?.rewind(&ids)?;
+        }
+        let dir = self.tools.brain.lock().unwrap().dir().to_path_buf();
+        self.history = self.session.rewind(&dir, id)?;
+        self.asked = points[..at].iter().map(|p| p.text.clone()).collect();
+        self.context_used = 0;
+        if !files && !self.history.is_empty() {
+            self.push(Message::user("(The user went back to this point in the conversation, but kept the files as they are now. Read a file again before relying on what you remember of it.)"));
+        }
+        Ok(back)
+    }
+
+    pub fn undo(&mut self) -> Result<String> {
+        let (title, files) = self.undo.as_ref().ok_or("Undo needs git, which is not installed.")?.undo()?;
+        let list = files.join(", ");
+        self.push(Message::user(format!(
+            "(The user undid the changes from \"{title}\". These files are back to how they were: {list})"
+        )));
+        Ok(format!("Undid \"{title}\": {list}"))
+    }
+
+    pub fn status(&self) -> Status {
+        let t = self.target().ok();
+        Status {
+            model: t.as_ref().map_or(self.choice.clone(), |t| match self.choice.as_str() {
+                c @ ("auto" | "fast" | "balanced" | "best") => format!("{} ({c})", short(&t.name())),
+                _ => short(&t.name()).to_string(),
+            }),
+            choice: self.choice.clone(),
+            session: self.session.id.clone(),
+            plan: t.as_ref().is_some_and(|t| t.provider.id == "chatgpt"),
+            spent: self.tools.router.spent(),
+            price_known: t.as_ref().is_none_or(|t| t.info.token_price.is_some()),
+            context_used: self.context_used,
+            context_size: t.as_ref().map_or(0, Target::context),
+            input: self.usage.input,
+            cached: self.usage.cached,
+            output: self.usage.output,
+        }
+    }
+
+    /// Adds files the user mentioned as `@path`.
+    fn attach(&self, text: &str) -> (String, Vec<Image>) {
+        let (mut extra, mut images) = (String::new(), vec![]);
+        for word in text.split_whitespace().filter_map(|w| w.strip_prefix('@')) {
+            let p = word.trim_end_matches([',', '.', ':', ';', ')', '?', '!']);
+            let full = crate::safety::real_path(&self.tools.root, p);
+            if p.is_empty() || !full.is_file() {
+                continue;
+            }
+            if crate::redact::is_secret_file(&full) {
+                self.notice(format!("{p} may hold secrets, so it was not sent."));
+                continue;
+            }
+            let Ok(b) = std::fs::read(&full) else { continue };
+            match sniff(&b).filter(|(_, m)| m.starts_with("image/")) {
+                Some((_, mime)) if b.len() <= 5 << 20 => {
+                    images.push(Image { mime: mime.into(), base64: base64(&b) })
+                }
+                Some(_) => self.notice(format!("{p} is larger than 5 MB, so it was not sent.")),
+                None if b.contains(&0) => {}
+                None => {
+                    let t = String::from_utf8_lossy(&b);
+                    let part = head(&t, 40_000);
+                    let cut = if part.len() < t.len() { "\n(cut; read the rest with read_file)" } else { "" };
+                    extra += &format!("\n\n<file path=\"{p}\">\n{part}{cut}\n</file>");
+                }
+            }
+        }
+        (format!("{text}{extra}"), images)
+    }
+
+    /// Works on one request until it is done. The caller resets `cancel` first: it may be shared.
+    pub fn turn(&mut self, input: &str) -> Result<Outcome> {
+        self.level = Level::Balanced;
+        self.tools.refused.store(0, Ordering::Relaxed);
+        *self.tools.request.lock().unwrap() = input.into();
+        self.tools.unchecked.store(false, Ordering::Relaxed);
+        self.tools.self_checked.store(false, Ordering::Relaxed);
+        self.changed.clear();
+        let mut added = String::new();
+        for (event, more) in [("SessionStart", json!({})), ("UserPromptSubmit", json!({"prompt": input}))] {
+            let start = event == "SessionStart";
+            if start && self.greeted || !self.tools.hooks.has(event) {
+                continue;
+            }
+            let said = self.tools.hooks.run(event, more, &self.tools.cancel);
+            self.tools.hook_failures(said.failed);
+            if let Some(why) = said.deny {
+                return Err(format!("Your hook stopped this message: {why}"));
+            }
+            added += &said.context;
+        }
+        self.greeted = true;
+        if !added.is_empty() {
+            added = format!("\n\n(Added by the user's hooks.)\n{added}");
+        }
+        close_open_calls(&mut self.history);
+        let (text, mut images) = self.attach(input);
+        let more = std::mem::take(&mut self.attached);
+        images.extend(more.1);
+        let text = text + &more.0;
+        let words = self.tools.redactor.clean(input);
+        let id = self.session.turn(&words);
+        self.asked.push(words);
+        self.push(Message::User { text: self.tools.redactor.clean(&(text + &added)), images });
+
+        // Saving the "before" state takes a moment in big projects, so it runs while the model thinks.
+        let undo = self.undo.clone();
+        let mut saving = undo.map(|u| std::thread::spawn(move || u.save()));
+        let mut before: Option<String> = None;
+        let mut wait_for_save = |ui: &dyn Ui| {
+            if let Some(job) = saving.take() {
+                match job.join() {
+                    Ok(Ok(id)) => before = Some(id),
+                    Ok(Err(e)) => {
+                        ui.event(Event::Notice(format!("Undo is off for this turn: {}", one_line(&e, 200))))
+                    }
+                    Err(_) => {}
+                }
+            }
+        };
+        let result = self.work(&mut wait_for_save);
+        wait_for_save(&*self.tools.ui);
+        if let (Some(u), Some(b)) = (&self.undo, before) {
+            match u.finish(&b, &id, &one_line(input, 60)) {
+                Ok(files) => self.changed = files,
+                Err(e) => self.notice(format!("This turn cannot be undone: {}", one_line(&e, 200))),
+            }
+        }
+        self.ui().event(Event::Status(self.status()));
+        match result {
+            Err(e) if e.kind == ErrorKind::Cancelled => {
+                close_open_calls(&mut self.history);
+                Ok(Outcome::Stopped)
+            }
+            Err(e) => Err(e.message),
+            Ok(o) => Ok(o),
+        }
+    }
+
+    fn work(&mut self, wait_for_save: &mut dyn FnMut(&dyn Ui)) -> Result<Outcome, touchdown_models::Error> {
+        let invalid = |m: String| touchdown_models::Error::new(ErrorKind::Invalid, m);
+        let max_rounds = self.tools.router.config.read().unwrap().max_fix_rounds;
+        let mut rounds = 0;
+        let mut last_check = None;
+        let mut repeats: HashMap<String, usize> = HashMap::new();
+        let mut held = 0;
+        for _ in 0..MAX_STEPS {
+            self.tools.cancel.check()?;
+            self.read_inbox();
+            self.guard_spending().map_err(invalid)?;
+            let target = self.target().map_err(invalid)?;
+            self.shorten_if_needed(&target)?;
+            let reply = self.ask(&target)?;
+            self.steps += 1;
+            let calls = reply.calls().to_vec();
+            self.push(reply.message.clone());
+            self.ui().event(Event::Status(self.status()));
+
+            if calls.is_empty() {
+                if !self.inbox.lock().unwrap().is_empty() {
+                    continue;
+                }
+                if reply.cut_off {
+                    self.push(Message::user(
+                        "(Your answer reached the length limit. Continue where you stopped.)",
+                    ));
+                    continue;
+                }
+                if !self.tools.unchecked.swap(false, Ordering::Relaxed) || self.tools.check.is_none() {
+                    if self.tools.self_checked.load(Ordering::Relaxed) {
+                        last_check = Some(true);
+                    }
+                    if self.hook_goes_on(&mut held) {
+                        continue;
+                    }
+                    return Ok(match last_check {
+                        Some(true) => Outcome::Passed,
+                        Some(false) => Outcome::Failing,
+                        None => Outcome::Finished,
+                    });
+                }
+                let (ok, output) = self.tools.run_check().unwrap_or((true, String::new()));
+                self.tools.cancel.check()?;
+                last_check = Some(ok);
+                if ok {
+                    if self.hook_goes_on(&mut held) {
+                        continue;
+                    }
+                    return Ok(Outcome::Passed);
+                }
+                rounds += 1;
+                if rounds > max_rounds {
+                    self.notice(format!("The check still fails after {max_rounds} attempts."));
+                    return Ok(Outcome::Failing);
+                }
+                // The usual model is stuck, so a stronger one takes over.
+                if rounds == 2 && self.choice == "auto" {
+                    self.level = Level::Best;
+                    if let Ok(t) = self.target() {
+                        self.notice(format!("Switching to {} for this one.", short(&t.name())));
+                    }
+                }
+                self.push(Message::user(format!(
+                    "(Automatic check, not written by the user.) `{}` failed:\n{output}\n\nFix the cause. If this failure is unrelated to your change, leave it alone and say so.",
+                    self.tools.check.as_deref().unwrap_or("")
+                )));
+                continue;
+            }
+
+            let ui = self.tools.ui.clone();
+            let results = self.tools.run_all(&calls, &mut || wait_for_save(&*ui));
+            let sees = target.info.sees_images;
+            let mut images = vec![];
+            let mut stuck = 0;
+            for (call, done) in calls.iter().zip(results) {
+                let mut text = done.text;
+                if !done.ok {
+                    let n = repeats.entry(format!("{} {}", call.name, call.arguments)).or_default();
+                    *n += 1;
+                    stuck = stuck.max(*n);
+                    if *n >= 2 {
+                        text += "\n(This exact call has failed before. Try something different.)";
+                    }
+                }
+                if !done.images.is_empty() && !sees {
+                    text += " This model cannot see images.";
+                } else {
+                    images.extend(done.images);
+                }
+                self.push(Message::Tool { id: call.id.clone(), name: call.name.clone(), text });
+            }
+            if !images.is_empty() {
+                self.push(Message::User { text: "(The images you opened.)".into(), images });
+            }
+            if stuck >= 5 {
+                self.notice("Stopped: the same step kept failing.");
+                return Ok(if last_check == Some(false) { Outcome::Failing } else { Outcome::Stopped });
+            }
+        }
+        self.notice(format!("Stopped after {MAX_STEPS} steps. Say \"continue\" to go on."));
+        Ok(Outcome::Stopped)
+    }
+
+    /// Lets a Stop hook send the agent back to work, at most three times in one turn.
+    fn hook_goes_on(&mut self, held: &mut usize) -> bool {
+        if *held >= 3 || !self.tools.hooks.has("Stop") {
+            return false;
+        }
+        let more = json!({"continuation_active": *held > 0});
+        let said = self.tools.hooks.run("Stop", more, &self.tools.cancel);
+        self.tools.hook_failures(said.failed);
+        let Some(why) = said.go_on.filter(|_| !self.tools.cancel.is_stopped()) else { return false };
+        *held += 1;
+        self.notice(format!("Your hook asks for more: {}", one_line(&why, 200)));
+        let text = format!("(From the user's hook, which runs when you finish.) {why}");
+        self.push(Message::user(self.tools.redactor.clean(&text)));
+        true
+    }
+
+    fn read_inbox(&mut self) {
+        let typed: Vec<String> = self.inbox.lock().unwrap().drain(..).collect();
+        for t in typed {
+            self.ui().event(Event::Steered(t.clone()));
+            *self.tools.request.lock().unwrap() += &format!("\n{t}");
+            self.asked.push(self.tools.redactor.clean(&t));
+            let (text, images) = self.attach(&t);
+            self.push(Message::User { text: self.tools.redactor.clean(&text), images });
+        }
+    }
+
+    fn guard_spending(&mut self) -> Result<()> {
+        let mut config = self.tools.router.config.write().unwrap();
+        let (spent, limit) = (self.tools.router.spent(), config.spend_limit_usd);
+        if spent < limit {
+            return Ok(());
+        }
+        let d = touchdown_models::catalog::dollars;
+        let q = crate::ui::Question {
+            title: format!("This session has used {}. Continue?", d(spent)),
+            detail: format!("Your limit is {}. Yes allows the same amount again.", d(limit)),
+            reason: String::new(),
+            can_always: false,
+        };
+        match self.tools.ui.ask(&q) {
+            crate::Answer::No(_) => Err(format!("Stopped at your spending limit of {}.", d(limit))),
+            _ => {
+                config.spend_limit_usd = spent + limit.max(0.01);
+                Ok(())
+            }
+        }
+    }
+
+    fn request(&self, t: &Target) -> Result<Reply, touchdown_models::Error> {
+        let room = (t.context() / 4).clamp(2000, 16_000) as u32;
+        let req = Request {
+            model: &t.info.id,
+            system: &self.system,
+            messages: &self.history,
+            tools: &self.tools.specs,
+            max_tokens: room,
+        };
+        let ui = &self.tools.ui;
+        let mut thinking = false;
+        let mut wrote = false;
+        let reply = self.tools.router.complete(t, &req, &self.tools.cancel, &mut |d| match d {
+            Delta::Text(s) => {
+                wrote = true;
+                ui.event(Event::Text(s))
+            }
+            Delta::Reasoning(_) if !thinking => {
+                thinking = true;
+                ui.event(Event::Thinking)
+            }
+            Delta::Reasoning(_) => {}
+            Delta::Tool(n) => ui.event(Event::Writing(n)),
+            Delta::Retry { reason, wait_s } => {
+                wrote = false;
+                ui.event(Event::Retry(format!(
+                    "{}. Trying again in {wait_s}s.",
+                    reason.trim_end_matches('.')
+                )))
+            }
+        });
+        if wrote {
+            ui.event(Event::TextEnd);
+        }
+        reply
+    }
+
+    fn ask(&mut self, t: &Target) -> Result<Reply, touchdown_models::Error> {
+        let reply = match self.request(t) {
+            Err(e) if e.kind == ErrorKind::TooLong => {
+                self.make_room(t, Why::Refused)?;
+                self.request(t)?
+            }
+            // A busy model should not stop the work when Auto can pick another.
+            Err(e) if e.can_retry() && self.choice == "auto" => {
+                let other = if self.level == Level::Best { Level::Balanced } else { Level::Best };
+                let next = self
+                    .tools
+                    .router
+                    .target("auto", other)
+                    .ok()
+                    .filter(|n| n.info.id != t.info.id)
+                    .ok_or(e)?;
+                self.notice(format!("{} is not answering. Using {}.", short(&t.name()), short(&next.name())));
+                self.level = other;
+                self.request(&next)?
+            }
+            r => r?,
+        };
+        self.usage += reply.usage;
+        self.context_used = reply.usage.input + reply.usage.output;
+        if !self.warned && t.info.token_price.is_none() && !t.provider.is_tensorfactory() {
+            self.warned = true;
+            self.notice("This model has no known price, so your spending limit does not cover it.");
+        }
+        Ok(reply)
+    }
+
+    /// An estimate in tokens of everything that is sent.
+    fn size(&self) -> usize {
+        self.history.iter().map(Message::tokens).sum::<usize>() + self.system.len() / 4 + 2500
+    }
+
+    fn shorten_if_needed(&mut self, t: &Target) -> Result<(), touchdown_models::Error> {
+        match self.size() > limit(t) && self.history.len() > 4 {
+            true => self.make_room(t, Why::Full),
+            false => Ok(()),
+        }
+    }
+
+    /// Shortens the conversation because the user asked for it.
+    pub fn shorten(&mut self, t: &Target) -> Result<(), touchdown_models::Error> {
+        if self.history.is_empty() {
+            return Ok(());
+        }
+        self.make_room(t, Why::Asked)
+    }
+
+    /// Replaces the older part of the conversation with a summary. The newest messages stay as they are.
+    fn make_room(&mut self, t: &Target, why: Why) -> Result<(), touchdown_models::Error> {
+        let limit = limit(t);
+        let all: usize = self.history.iter().map(Message::tokens).sum();
+        let room = match why {
+            Why::Asked => (limit / 8).min(8_000),
+            Why::Full => (limit / 4).min(40_000),
+            Why::Refused => (limit / 8).min(20_000),
+        };
+        let start = tail_start(&self.history, room.min(all / 2));
+        // Old tool output is the bulk of a long conversation, and it can be read again.
+        let mut small = self.history.clone();
+        trim(&mut small[..start], 1_000);
+        if why == Why::Full {
+            let saved = all - small.iter().map(Message::tokens).sum::<usize>();
+            if self.size() - saved < limit * 6 / 10 {
+                self.notice("Made room by leaving out old tool output.");
+                self.history = small;
+                self.session.reset(&self.history);
+                return Ok(());
+            }
+        }
+        self.notice("Shortening the conversation. The newest messages stay as they are.");
+        // The full text costs less when it fits: the model has it cached.
+        let fits = why != Why::Refused && self.size() + 10_000 < t.context() as usize;
+        let mut source = if fits { self.history.clone() } else { small };
+        source.push(Message::user(prompt::SUMMARISE));
+        let mut reply = self.request_quiet(t, &source);
+        if reply.as_ref().is_err_and(|e| e.kind == ErrorKind::TooLong) {
+            trim(&mut source, 200);
+            let each = (limit * 2 / source.len().max(1)).clamp(200, 4_000);
+            for m in &mut source {
+                if let Message::User { text, .. } | Message::Assistant { text, .. } = m {
+                    *text = crate::text::middle_cut(text, each);
+                }
+            }
+            reply = self.request_quiet(t, &source);
+        }
+        let reply = reply?;
+        if reply.text().trim().is_empty() {
+            return Err(touchdown_models::Error::new(
+                ErrorKind::TooLong,
+                "The conversation is too long and could not be shortened. Use /clear to start a new one.",
+            ));
+        }
+        self.usage += reply.usage;
+        let tail = self.history.split_off(start);
+        let end = match tail.is_empty() {
+            true => "Continue from where the summary ends.",
+            false => "The messages after this one are the newest, word for word. Continue from there.",
+        };
+        self.history = vec![Message::user(format!(
+            "(Summary of the conversation so far.)\n{}\n\n(What the user asked, word for word, oldest first.)\n{}\n{end}",
+            reply.text().trim(),
+            self.requests(6_000),
+        ))];
+        self.history.extend(tail);
+        self.context_used = self.size() as u64;
+        self.session.reset(&self.history);
+        Ok(())
+    }
+
+    /// The user's requests, newest first in line for the space, the current one nearly whole.
+    fn requests(&self, mut room: usize) -> String {
+        let mut kept = vec![];
+        for (i, a) in self.asked.iter().rev().enumerate() {
+            let text = crate::text::middle_cut(a.trim(), if i == 0 { 12_000 } else { 1_500 });
+            if i > 0 && text.len() > room {
+                kept.push("- (older requests left out)\n".to_string());
+                break;
+            }
+            room = room.saturating_sub(text.len());
+            kept.push(format!("- {text}\n"));
+        }
+        kept.into_iter().rev().collect()
+    }
+
+    fn request_quiet(&self, t: &Target, messages: &[Message]) -> Result<Reply, touchdown_models::Error> {
+        let req = Request {
+            model: &t.info.id,
+            system: &self.system,
+            messages,
+            tools: &self.tools.specs,
+            max_tokens: 8000,
+        };
+        self.tools.router.complete(t, &req, &self.tools.cancel, &mut |_| {})
+    }
+}
+
+/// Answers a question about the work without becoming part of it. Can run while the agent works.
+pub fn side_question(
+    tools: &Tools,
+    choice: &str,
+    session: &str,
+    question: &str,
+    cancel: &Cancel,
+) -> Result<String> {
+    let target = tools.router.target(choice, Level::Balanced)?;
+    let dir = tools.brain.lock().unwrap().dir().to_path_buf();
+    // The file is always complete, also in the middle of a turn.
+    let (system, mut messages) = Session::read(&dir, session).unwrap_or_default();
+    messages.push(Message::user(format!(
+        "(A side question from the user. Answer it in a few sentences from what you already know. Do not call tools, and do not go on with the task here.)\n{}",
+        tools.redactor.clean(question)
+    )));
+    let req = Request {
+        model: &target.info.id,
+        system: &system,
+        messages: &messages,
+        tools: &tools.specs,
+        max_tokens: 4000,
+    };
+    let r = tools.router.complete(&target, &req, cancel, &mut |_| {}).map_err(|e| e.message)?;
+    match r.text().trim() {
+        "" => Err("No answer came back. Ask it in the conversation instead.".into()),
+        t => Ok(t.into()),
+    }
+}
+
+/// What fills the model's memory: a name and an estimate in tokens for each part.
+pub fn breakdown(system: &str, history: &[Message], tools: &[ToolSpec]) -> Vec<(&'static str, usize)> {
+    let map = system.find("\nProject summary\n").unwrap_or(system.len());
+    let skills = system.find("\nSkills. When one fits").unwrap_or(map).min(map);
+    let own = system.find("\nInstructions from ").unwrap_or(skills).min(skills);
+    let tools: usize =
+        tools.iter().map(|t| t.name.len() + t.description.len() + t.schema.to_string().len()).sum();
+    let (mut user, mut answers, mut results) = (0, 0, 0);
+    for m in history {
+        *match m {
+            Message::User { .. } => &mut user,
+            Message::Assistant { .. } => &mut answers,
+            Message::Tool { .. } => &mut results,
+        } += m.tokens();
+    }
+    vec![
+        ("Touchdown's own rules", own / 4),
+        ("Project instructions", (skills - own) / 4),
+        ("Skill list", (map - skills) / 4),
+        ("Project summary", (system.len() - map) / 4),
+        ("Tool descriptions", tools / 4),
+        ("Messages to the model", user),
+        ("Its answers and steps", answers),
+        ("Tool results", results),
+    ]
+}
+
+/// Very long conversations are slow and costly even when they fit.
+fn limit(t: &Target) -> usize {
+    (t.context() * 3 / 4).min(400_000) as usize
+}
+
+/// Where the newest messages begin that fit in `room`. Never between a call and its result.
+fn tail_start(m: &[Message], room: usize) -> usize {
+    let (mut start, mut sum) = (m.len(), 0);
+    for (i, x) in m.iter().enumerate().rev() {
+        sum += x.tokens();
+        if sum > room {
+            break;
+        }
+        if !matches!(x, Message::Tool { .. }) {
+            start = i;
+        }
+    }
+    start
+}
+
+/// Cuts tool output and drops pictures.
+fn trim(messages: &mut [Message], each: usize) {
+    for m in messages {
+        match m {
+            Message::Tool { text, .. } if text.len() > each * 2 => {
+                *text = crate::text::middle_cut(text, each)
+                    + "\n(Shortened to make room. Run it again if you need the rest.)";
+            }
+            Message::User { images, .. } => images.clear(),
+            _ => {}
+        }
+    }
+}
+
+/// `qwen/qwen3.8-27b` → `qwen3.8-27b`.
+pub fn short(id: &str) -> &str {
+    id.rsplit('/').next().unwrap_or(id)
+}

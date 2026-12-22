@@ -1,0 +1,1342 @@
+//! The tools a model can call. The list is fixed for a whole session so it can be cached.
+
+use crate::checkpoint::Checkpoints;
+use crate::config::Mode;
+use crate::diff::{DiffLine, counts, diff};
+use crate::hooks::Hooks;
+use crate::redact::{Redactor, is_secret_file, secret_env};
+use crate::router::{Level, Router};
+use crate::rules::{Decision, Protected, Rules};
+use crate::safety::{self, Verdict, real_path};
+use crate::sandbox::{self, Limits};
+use crate::skills::Skill;
+use crate::text::{middle_cut, one_line};
+use crate::ui::{Answer, Change, Event, Question, Ui};
+use crate::{Result, mcp, plugins, prompt, shell};
+use regex::RegexBuilder;
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
+use touchdown_brain::Brain;
+use touchdown_models::media::{MediaRequest, base64, estimate, frame, sniff};
+use touchdown_models::web::{self, Page};
+use touchdown_models::{Cancel, Image, Kind, Message, Request, ToolCall, ToolSpec};
+
+const MAX_OUTPUT: usize = 30_000;
+
+pub struct Tools {
+    pub root: PathBuf,
+    pub brain: Mutex<Brain>,
+    pub router: Arc<Router>,
+    pub redactor: Redactor,
+    pub ui: Arc<dyn Ui>,
+    pub cancel: Cancel,
+    pub mode: RwLock<Mode>,
+    pub skills: Vec<Skill>,
+    pub servers: Vec<mcp::Server>,
+    pub plugins: Vec<plugins::Plugin>,
+    pub check: Option<String>,
+    pub undo: Option<Arc<Checkpoints>>,
+    pub specs: Vec<ToolSpec>,
+    /// What the user asked for in this turn; the judge sees this and nothing the model read.
+    pub request: Mutex<String>,
+    /// Set by edits, cleared when the check passes.
+    pub unchecked: AtomicBool,
+    /// The model ran the check itself and it passed.
+    pub self_checked: AtomicBool,
+    pub refused: AtomicU32,
+    pub hooks: Hooks,
+    rules: Rules,
+    protected: Protected,
+    /// `protected` as places on disk, for the sandbox.
+    locked: Vec<PathBuf>,
+    /// Addresses the search service returned; the agent may open exactly these.
+    found: Mutex<HashSet<String>>,
+    seen: Mutex<HashMap<PathBuf, u64>>,
+    always: Mutex<HashSet<String>>,
+    next_id: AtomicU64,
+}
+
+#[derive(Default)]
+pub struct Done {
+    pub text: String,
+    pub ok: bool,
+    pub images: Vec<Image>,
+}
+
+/// What a tool returns: text for the model, and what the user sees.
+struct Out {
+    text: String,
+    summary: String,
+    diff: Vec<DiffLine>,
+    images: Vec<Image>,
+    change: Option<Arc<Change>>,
+}
+
+fn out(text: impl Into<String>, summary: impl Into<String>) -> Result<Out> {
+    Ok(Out { text: text.into(), summary: summary.into(), diff: vec![], images: vec![], change: None })
+}
+
+fn hash(b: &[u8]) -> u64 {
+    use std::hash::{DefaultHasher, Hasher};
+    let mut h = DefaultHasher::new();
+    h.write(b);
+    h.finish()
+}
+
+fn text_arg<'a>(a: &'a Value, k: &str) -> Result<&'a str> {
+    a[k].as_str().ok_or_else(|| format!("`{k}` is missing"))
+}
+
+fn number(a: &Value, k: &str) -> Option<u64> {
+    // Some models send numbers as text.
+    a[k].as_u64().or_else(|| a[k].as_f64().map(|f| f as u64)).or_else(|| a[k].as_str()?.parse().ok())
+}
+
+fn truthy(a: &Value, k: &str) -> bool {
+    a[k] == true || a[k] == "true"
+}
+
+pub fn specs(
+    media: bool,
+    search: bool,
+    servers: &[mcp::Server],
+    plugins: &[plugins::Plugin],
+    skills: &[Skill],
+) -> Vec<ToolSpec> {
+    let tool = |name: &str, description: &str, props: Value, required: &[&str]| ToolSpec {
+        name: name.into(),
+        description: description.into(),
+        schema: json!({"type": "object", "properties": props, "required": required}),
+    };
+    let s = |d: &str| json!({"type": "string", "description": d});
+    let n = |d: &str| json!({"type": "integer", "description": d});
+    let b = |d: &str| json!({"type": "boolean", "description": d});
+    let mut v = vec![
+        tool(
+            "read_file",
+            "Read a text file or image. Lines are numbered; the numbers are not part of the file.",
+            json!({"path": s("Path in the project"), "offset": n("First line, from 1"), "limit": n("Number of lines, 2000 if left out")}),
+            &["path"],
+        ),
+        tool(
+            "edit_file",
+            "Replace text in a file. `old` must match the file exactly, including spaces, and appear once unless `all` is true. Include a few lines around the change to make it unique.",
+            json!({"path": s("Path in the project"), "old": s("Exact text to replace"), "new": s("Text to put there"), "all": b("Replace every match")}),
+            &["path", "old", "new"],
+        ),
+        tool(
+            "write_file",
+            "Create a file, or replace a whole file you have read.",
+            json!({"path": s("Path in the project"), "content": s("The complete file")}),
+            &["path", "content"],
+        ),
+        tool(
+            "shell",
+            "Run a shell command in the project folder: tests, builds, git, scripts. Programs left in the background are stopped when the command ends.",
+            json!({"command": s("The command"), "timeout": n("Seconds, 120 if left out, at most 1200"), "network": b("Needs the internet, for example to install packages")}),
+            &["command"],
+        ),
+        tool(
+            "search",
+            "Search file contents with a regular expression. Returns path:line: text.",
+            json!({"pattern": s("Regular expression"), "path": s("Folder or file to search"), "glob": s("Only files like *.ts"), "ignore_case": b("Ignore upper and lower case")}),
+            &["pattern"],
+        ),
+        tool(
+            "list_files",
+            "List files, newest change first. Skips what git ignores.",
+            json!({"path": s("Folder"), "glob": s("Only files like **/*.test.ts")}),
+            &[],
+        ),
+        tool(
+            "find_symbol",
+            "Find where a function, class or name is defined and used. Faster and more exact than search for names.",
+            json!({"name": s("The name")}),
+            &["name"],
+        ),
+        tool(
+            "remember",
+            "Save one lasting fact for future sessions: a decision, a habit of the user, or a lesson about this project.",
+            json!({"note": s("One sentence")}),
+            &["note"],
+        ),
+        tool(
+            "read_web",
+            "Read a public web page as text, for example documentation.",
+            json!({"url": s("Full address"), "offset": n("Character to continue from, for a long page")}),
+            &["url"],
+        ),
+    ];
+    if search {
+        v.push(tool(
+            "search_web",
+            "Search the web. Returns titles, addresses and short texts; open the useful ones with read_web.",
+            json!({"query": s("What to look for. Never include code, names or data of this project")}),
+            &["query"],
+        ));
+    }
+    if !skills.is_empty() {
+        v.push(tool(
+            "skill",
+            "Load the instructions of a skill.",
+            json!({"name": s("Skill name"), "arguments": s("What to use it on")}),
+            &["name"],
+        ));
+    }
+    if media {
+        v.push(tool("create_media", "Make an image, a 4 or 5 second video, speech or music and save it in the project. Costs money: make only what is needed. With kind `transcript`, returns the text of an audio file.",
+            json!({"kind": {"type": "string", "enum": ["image", "video", "speech", "music", "transcript"]},
+                "prompt": s("What to make in plain words; for speech, the words to say; for music, style tags"),
+                "path": s("Where to save it"), "size": s("Shape or size such as 16:9 or 1024x1024"),
+                "input": s("Path of an image to edit or animate, or audio to transcribe"),
+                "seconds": n("Length of video or music"), "lyrics": s("Song words with [verse] and [chorus]; leave out for instrumental"),
+                "voice": s("Voice name for speech"), "model": s("Model id, if the user asked for one")}), &["kind"]));
+    }
+    for srv in servers {
+        v.extend(
+            srv.tools.iter().map(|t| ToolSpec { name: full_name("mcp", &srv.name, &t.name), ..t.clone() }),
+        );
+    }
+    for p in plugins.iter().filter(|p| p.accepted) {
+        v.extend(
+            p.tools.iter().map(|t| ToolSpec { name: full_name("plugin", &p.name, &t.name), ..t.clone() }),
+        );
+    }
+    v
+}
+
+fn full_name(kind: &str, owner: &str, tool: &str) -> String {
+    let clean: String =
+        tool.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
+    // Providers allow at most 64 characters.
+    crate::text::head(&format!("{kind}__{owner}__{clean}"), 64).to_string()
+}
+
+pub struct Setup {
+    pub root: PathBuf,
+    pub brain: Brain,
+    pub router: Arc<Router>,
+    pub redactor: Redactor,
+    pub ui: Arc<dyn Ui>,
+    pub cancel: Cancel,
+    pub mode: Mode,
+    pub skills: Vec<Skill>,
+    pub servers: Vec<mcp::Server>,
+    pub plugins: Vec<plugins::Plugin>,
+    pub check: Option<String>,
+    pub undo: Option<Arc<Checkpoints>>,
+    pub media: bool,
+    pub hooks: Hooks,
+    pub rules: Rules,
+}
+
+impl Tools {
+    pub fn new(s: Setup) -> Result<Tools> {
+        let protected = Protected::new(&s.root, &s.rules.protect)?;
+        let locked = protected.list(&s.rules.protect, s.brain.map().paths());
+        Ok(Tools {
+            specs: specs(s.media, s.router.search_service().is_some(), &s.servers, &s.plugins, &s.skills),
+            root: s.root,
+            brain: Mutex::new(s.brain),
+            router: s.router,
+            redactor: s.redactor,
+            ui: s.ui,
+            cancel: s.cancel,
+            mode: RwLock::new(s.mode),
+            skills: s.skills,
+            servers: s.servers,
+            plugins: s.plugins,
+            check: s.check,
+            undo: s.undo,
+            request: Default::default(),
+            unchecked: Default::default(),
+            self_checked: Default::default(),
+            refused: Default::default(),
+            hooks: s.hooks,
+            rules: s.rules,
+            protected,
+            locked,
+            found: Default::default(),
+            seen: Default::default(),
+            always: Default::default(),
+            next_id: AtomicU64::new(1),
+        })
+    }
+
+    /// Runs the calls of one answer: neighbours that only read run together, the rest in order.
+    pub fn run_all(&self, calls: &[ToolCall], before_change: &mut dyn FnMut()) -> Vec<Done> {
+        let mut results = Vec::with_capacity(calls.len());
+        let mut i = 0;
+        while i < calls.len() {
+            let reads = calls[i..].iter().take_while(|c| self.only_reads(&c.name)).count();
+            if reads > 1 {
+                let group = &calls[i..i + reads.min(8)];
+                results.extend(std::thread::scope(|s| {
+                    let jobs: Vec<_> = group.iter().map(|c| s.spawn(|| self.run(c))).collect();
+                    jobs.into_iter()
+                        .map(|j| {
+                            j.join().unwrap_or_else(|_| Done {
+                                text: "The tool crashed.".into(),
+                                ..Default::default()
+                            })
+                        })
+                        .collect::<Vec<_>>()
+                }));
+                i += group.len();
+            } else {
+                if reads == 0 {
+                    before_change();
+                }
+                results.push(self.run(&calls[i]));
+                i += 1;
+            }
+        }
+        results
+    }
+
+    fn only_reads(&self, name: &str) -> bool {
+        matches!(
+            name,
+            "read_file" | "search" | "list_files" | "find_symbol" | "skill" | "read_web" | "search_web"
+        )
+    }
+
+    pub fn run(&self, call: &ToolCall) -> Done {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let args: Value = match serde_json::from_str::<Value>(&call.arguments) {
+            Ok(v @ Value::Object(_)) => v,
+            _ => {
+                return Done {
+                    text: "Error: the arguments were not valid JSON, or were cut off. Try again; split very long content into smaller edits.".into(),
+                    ..Default::default()
+                };
+            }
+        };
+        let title = self.redactor.clean(&self.title(&call.name, &args));
+        let path = args["path"].as_str().map(String::from);
+        self.ui.event(Event::ToolStart { id, title: title.clone(), name: call.name.clone(), path });
+        let mut result = if self.cancel.is_stopped() {
+            Err("Stopped by the user.".into())
+        } else {
+            self.hook_before(call, &args).and_then(|_| self.dispatch(id, &call.name, &args))
+        };
+        let added = self.hook_after(call, &args, &result);
+        if !added.is_empty() {
+            let text = match &mut result {
+                Ok(o) => &mut o.text,
+                Err(e) => e,
+            };
+            *text += &format!("\n(From a hook.) {added}");
+        }
+        let (ok, o) = match result {
+            Ok(o) => (true, o),
+            Err(e) => (
+                false,
+                Out {
+                    summary: one_line(&e, 160),
+                    text: format!("Error: {e}"),
+                    diff: vec![],
+                    images: vec![],
+                    change: None,
+                },
+            ),
+        };
+        let clean = |s: &str| self.redactor.clean(s);
+        let diff = o.diff.into_iter().map(|d| DiffLine { text: clean(&d.text), ..d }).collect();
+        let text = clean(&middle_cut(&o.text, MAX_OUTPUT * 2));
+        self.ui.event(Event::ToolEnd {
+            id,
+            title,
+            ok,
+            summary: clean(&o.summary),
+            diff,
+            output: text.clone(),
+            change: o.change,
+        });
+        Done { text, ok, images: o.images }
+    }
+
+    fn hook_input(&self, call: &ToolCall, args: &Value) -> Value {
+        json!({"tool_use_id": call.id, "tool_name": call.name, "tool_input": args})
+    }
+
+    pub fn hook_failures(&self, failed: Vec<String>) {
+        failed.into_iter().for_each(|f| self.ui.event(Event::Notice(self.redactor.clean(&f))));
+    }
+
+    fn hook_before(&self, call: &ToolCall, args: &Value) -> Result<()> {
+        if !self.hooks.has("PreToolUse") {
+            return Ok(());
+        }
+        let said = self.hooks.run("PreToolUse", self.hook_input(call, args), &self.cancel);
+        self.hook_failures(said.failed);
+        match said.deny {
+            Some(why) => Err(format!("The user's hook does not allow this: {why}. Do not work around it.")),
+            None => Ok(()),
+        }
+    }
+
+    fn hook_after(&self, call: &ToolCall, args: &Value, result: &Result<Out>) -> String {
+        if !self.hooks.has("PostToolUse") || self.cancel.is_stopped() {
+            return String::new();
+        }
+        let mut input = self.hook_input(call, args);
+        let text = match result {
+            Ok(o) => o.text.as_str(),
+            Err(e) => e,
+        };
+        input["tool_result"] = self.redactor.clean(&middle_cut(text, MAX_OUTPUT)).into();
+        let said = self.hooks.run("PostToolUse", input, &self.cancel);
+        self.hook_failures(said.failed);
+        said.context.trim().to_string()
+    }
+
+    /// What the user sees of a call: `Edit src/app.ts`.
+    pub fn title(&self, name: &str, a: &Value) -> String {
+        let s = |k: &str| a[k].as_str().unwrap_or("");
+        match name {
+            "read_file" => format!("Read {}", s("path")),
+            "edit_file" => format!("Edit {}", s("path")),
+            "write_file" => format!("Write {}", s("path")),
+            "shell" => format!("Run {}", one_line(s("command"), 200)),
+            "search" => format!("Search {}", one_line(s("pattern"), 80)),
+            "list_files" => format!(
+                "List {}",
+                [s("path"), s("glob")]
+                    .iter()
+                    .filter(|x| !x.is_empty())
+                    .copied()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            ),
+            "find_symbol" => format!("Find {}", s("name")),
+            "remember" => format!("Remember {}", one_line(s("note"), 100)),
+            "skill" => format!("Skill {}", s("name")),
+            "create_media" => format!("Create {} {}", s("kind"), s("path")),
+            "read_web" => format!("Open {}", one_line(s("url"), 200)),
+            "search_web" => format!("Search the web for {}", one_line(s("query"), 120)),
+            _ => match name.splitn(3, "__").collect::<Vec<_>>()[..] {
+                [_, owner, tool] => format!("{owner}: {tool}"),
+                _ => name.into(),
+            },
+        }
+        .trim_end()
+        .to_string()
+    }
+
+    fn dispatch(&self, id: u64, name: &str, a: &Value) -> Result<Out> {
+        match self.rules.tool(name) {
+            Decision::Block(rule) => return Err(format!("The user's rule `{rule}` blocks this tool.")),
+            Decision::Ask(rule) => {
+                let why = format!("your rule `{rule}` asks for this");
+                self.ask("Use this tool?", &format!("{} {a}", self.title(name, a)), &why, None)?;
+            }
+            _ => {}
+        }
+        match name {
+            "read_file" => self.read(a),
+            "edit_file" => self.edit(a),
+            "write_file" => self.write(a),
+            "shell" => self.shell(id, a),
+            "search" => self.search(a),
+            "list_files" => self.list(a),
+            "find_symbol" => {
+                let mut brain = self.brain.lock().unwrap();
+                brain.refresh().map_err(|e| e.to_string())?;
+                let text = brain.find(text_arg(a, "name")?);
+                let n = text.lines().filter(|l| l.contains(':') && !l.ends_with(':')).count();
+                out(middle_cut(&text, MAX_OUTPUT), format!("{n} places"))
+            }
+            "remember" => {
+                let note = self.redactor.clean(text_arg(a, "note")?);
+                if note.contains("[hidden secret]") {
+                    return Err("notes must not contain secrets".into());
+                }
+                let new = self
+                    .brain
+                    .lock()
+                    .unwrap()
+                    .remember(crate::text::head(&note, 500))
+                    .map_err(|e| e.to_string())?;
+                out(
+                    if new { "Saved." } else { "Already known." },
+                    if new { "saved" } else { "already known" },
+                )
+            }
+            "skill" => {
+                let name = text_arg(a, "name")?;
+                let s = self
+                    .skills
+                    .iter()
+                    .find(|s| s.name == name)
+                    .ok_or_else(|| format!("no skill `{name}`"))?;
+                out(s.load(a["arguments"].as_str().unwrap_or(""))?, "loaded")
+            }
+            "create_media" => self.media(id, a),
+            "read_web" => self.read_web(a),
+            "search_web" => self.search_web(a),
+            _ => self.external(name, a),
+        }
+    }
+
+    // ---- permission -------------------------------------------------------------------------
+
+    fn ask(&self, title: &str, detail: &str, reason: &str, key: Option<String>) -> Result<()> {
+        if key.as_ref().is_some_and(|k| self.always.lock().unwrap().contains(k)) {
+            return Ok(());
+        }
+        let q = Question {
+            title: title.into(),
+            detail: self.redactor.clean(detail),
+            reason: reason.into(),
+            can_always: key.is_some(),
+        };
+        match self.ui.ask(&q) {
+            Answer::Yes => Ok(()),
+            Answer::Always => {
+                self.always.lock().unwrap().extend(key);
+                Ok(())
+            }
+            Answer::No(why) => Err(match why.filter(|w| !w.is_empty()) {
+                Some(w) => format!("The user said no: {w}"),
+                None => "The user said no. Do not try this another way.".into(),
+            }),
+        }
+    }
+
+    fn mode(&self) -> Mode {
+        *self.mode.read().unwrap()
+    }
+
+    fn may_change(&self, what: &str, detail: &str, key: &str) -> Result<()> {
+        match self.mode() {
+            Mode::Auto => Ok(()),
+            Mode::Plan => Err("Plan mode is on: nothing may be changed. Describe the plan instead.".into()),
+            Mode::Ask => self.ask(what, detail, "", Some(key.into())),
+        }
+    }
+
+    /// Asks the second model. If it is unsure, unreachable or keeps refusing, the user decides.
+    fn judge(&self, action: &str, why: &str, key: Option<String>) -> Result<()> {
+        if key.as_ref().is_some_and(|k| self.always.lock().unwrap().contains(k)) {
+            return Ok(());
+        }
+        if self.refused.load(Ordering::Relaxed) < 3 {
+            match self.verdict(action, why) {
+                Some((true, _)) => return Ok(()),
+                Some((false, reason)) => {
+                    self.refused.fetch_add(1, Ordering::Relaxed);
+                    return Err(format!(
+                        "Blocked by the safety check: {reason}. Do not work around it. Continue without it, or explain to the user why it is needed."
+                    ));
+                }
+                None => {}
+            }
+        }
+        self.ask("Allow this?", action, why, key)
+    }
+
+    fn verdict(&self, action: &str, why: &str) -> Option<(bool, String)> {
+        let judge = self.router.config.read().unwrap().presets.judge.clone();
+        let main = self.router.config.read().unwrap().model.clone();
+        let t = self
+            .router
+            .target(&judge, Level::Fast)
+            .or_else(|_| self.router.target(&main, Level::Fast))
+            .ok()?;
+        let ask = format!(
+            "User's request:\n{}\n\nThe agent wants to run ({why}):\n{}",
+            middle_cut(&self.request.lock().unwrap(), 4000),
+            self.redactor.clean(&middle_cut(action, 4000))
+        );
+        let req = Request {
+            model: &t.info.id,
+            system: prompt::JUDGE,
+            messages: &[Message::user(ask)],
+            tools: &[],
+            max_tokens: 2000,
+        };
+        let reply = self.router.complete(&t, &req, &self.cancel, &mut |_| {}).ok()?;
+        let text = reply.text();
+        let v: Value = serde_json::from_str(text.get(text.find('{')?..=text.rfind('}')?)?).ok()?;
+        Some((
+            v["allow"].as_bool()?,
+            one_line(v["reason"].as_str().unwrap_or("not needed for the request"), 200),
+        ))
+    }
+
+    /// Checks a path before use. Returns its real location.
+    fn path(&self, p: &str, write: bool) -> Result<PathBuf> {
+        let full = real_path(&self.root, p);
+        if is_secret_file(Path::new(p)) || is_secret_file(&full) {
+            return Err(format!(
+                "{p} may hold secrets, so it is never opened. Ask the user to change it, or work from an example file."
+            ));
+        }
+        let inside = full.starts_with(&self.root);
+        if write {
+            let rel = full.strip_prefix(&self.root).unwrap_or(&full);
+            if inside && (rel.starts_with(".git") || rel.starts_with(".brain")) {
+                return Err(format!(
+                    "{p} is managed by {} and must not be edited",
+                    if rel.starts_with(".git") { "git" } else { "Touchdown" }
+                ));
+            }
+            if self.protected.has(&full) {
+                return Err(format!("{p} is protected by the user's rules and must stay as it is"));
+            }
+            if !inside || rel == Path::new(".mcp.json") || rel.starts_with(".touchdown") {
+                if self.mode() == Mode::Plan {
+                    return Err("Plan mode is on: nothing may be changed.".into());
+                }
+                self.ask(
+                    "Write outside the project?",
+                    &full.display().to_string(),
+                    "this file is outside the project or can start programs",
+                    None,
+                )?;
+            }
+        } else if !inside && !self.skills.iter().any(|s| full.starts_with(&s.folder)) {
+            if matches!(
+                safety::classify(&format!("cat {}", crate::text::quote(&full.to_string_lossy())), &self.root),
+                Verdict::Deny(_)
+            ) {
+                return Err(format!("{p} may hold secrets, so it is never opened"));
+            }
+            let dir = full.parent().unwrap_or(&full).display().to_string();
+            self.judge(
+                &format!("read {}", full.display()),
+                "this file is outside the project",
+                Some(format!("read {dir}")),
+            )?;
+        }
+        Ok(full)
+    }
+
+    // ---- files ------------------------------------------------------------------------------
+
+    fn read(&self, a: &Value) -> Result<Out> {
+        let p = text_arg(a, "path")?;
+        let full = self.path(p, false)?;
+        if full.is_dir() {
+            return self.list(&json!({"path": p}));
+        }
+        let bytes = fs::read(&full).map_err(|e| self.missing(p, &e))?;
+        if let Some((_, mime)) = sniff(&bytes).filter(|(_, m)| m.starts_with("image/")) {
+            if bytes.len() > 5 << 20 {
+                return Err("the image is larger than 5 MB".into());
+            }
+            let image = Image { mime: mime.into(), base64: base64(&bytes) };
+            return Ok(Out {
+                text: format!("{p} is an image ({} KB).", bytes.len() / 1024),
+                summary: "image".into(),
+                diff: vec![],
+                images: vec![image],
+                change: None,
+            });
+        }
+        if bytes[..bytes.len().min(4096)].contains(&0) {
+            return Err(format!("{p} is a binary file of {} bytes", bytes.len()));
+        }
+        self.seen.lock().unwrap().insert(full, hash(&bytes));
+        let text = String::from_utf8_lossy(&bytes);
+        let total = text.lines().count();
+        let first = number(a, "offset").unwrap_or(1).max(1) as usize;
+        let limit = number(a, "limit").unwrap_or(2000).max(1) as usize;
+        let mut s = String::new();
+        let mut last = first - 1;
+        for (i, line) in text.lines().enumerate().skip(first - 1).take(limit) {
+            let line = if line.len() > 2000 { crate::text::head(line, 2000) } else { line };
+            if s.len() + line.len() > MAX_OUTPUT * 2 - 200 {
+                break;
+            }
+            s += &format!("{}\t{line}\n", i + 1);
+            last = i + 1;
+        }
+        if total == 0 {
+            s = "(empty file)".into();
+        } else if last < first {
+            return Err(format!("{p} has only {total} lines"));
+        } else if last < total {
+            s += &format!("({total} lines in total; continue with offset {})\n", last + 1);
+        }
+        out(
+            s,
+            if first > 1 || last < total {
+                format!("lines {first}–{last} of {total}")
+            } else {
+                format!("{total} lines")
+            },
+        )
+    }
+
+    fn missing(&self, p: &str, e: &std::io::Error) -> String {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            return format!("{p}: {e}");
+        }
+        let name = p.rsplit('/').next().unwrap_or(p);
+        let brain = self.brain.lock().unwrap();
+        let near: Vec<_> =
+            brain.map().paths().filter(|x| x.rsplit('/').next() == Some(name)).take(3).collect();
+        match near.is_empty() {
+            true => format!("{p} does not exist"),
+            false => format!("{p} does not exist. Did you mean {}?", near.join(" or ")),
+        }
+    }
+
+    fn save(&self, full: &Path, text: &str) -> Result<()> {
+        if let Some(d) = full.parent() {
+            fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+        }
+        fs::write(full, text).map_err(|e| format!("{}: {e}", full.display()))?;
+        self.seen.lock().unwrap().insert(full.into(), hash(text.as_bytes()));
+        // Prose cannot break a build.
+        if !full.extension().is_some_and(|e| e == "md" || e == "txt") {
+            self.unchecked.store(true, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+
+    fn edit(&self, a: &Value) -> Result<Out> {
+        let (p, old, new) = (text_arg(a, "path")?, text_arg(a, "old")?, text_arg(a, "new")?);
+        let full = self.path(p, true)?;
+        let text = fs::read(&full).map_err(|e| self.missing(p, &e))?;
+        let text = String::from_utf8(text).map_err(|_| format!("{p} is not a text file"))?;
+        if old.is_empty() {
+            return Err(
+                "`old` is empty. To add text, include a neighbouring line in `old` and repeat it in `new`."
+                    .into(),
+            );
+        }
+        if new.contains("[hidden secret]") && !text.contains("[hidden secret]") {
+            return Err("`new` contains the placeholder [hidden secret]. Leave the line with the secret out of the edit.".into());
+        }
+        let crlf = text.contains("\r\n");
+        let fix = |s: &str| if crlf && !s.contains("\r\n") { s.replace('\n', "\r\n") } else { s.to_string() };
+        let (old, new) = (fix(old), fix(new));
+        let updated = match text.matches(&old).count() {
+            1 => text.replacen(&old, &new, 1),
+            0 => loose_replace(&text, &old, &new).ok_or_else(|| not_found(p, &text, &old))?,
+            _ if truthy(a, "all") => text.replace(&old, &new),
+            n => {
+                return Err(format!(
+                    "`old` appears {n} times in {p}. Add more surrounding lines, or set `all`."
+                ));
+            }
+        };
+        if updated == text {
+            return Err("this edit changes nothing".into());
+        }
+        let d = diff(&text, &updated);
+        self.may_change(&format!("Edit {p}?"), &show(&d), "edit files")?;
+        self.save(&full, &updated)?;
+        let (plus, minus) = counts(&d);
+        Ok(Out {
+            text: format!("Edited {p}.{}", self.tests_of(&full)),
+            summary: format!("+{plus} -{minus}"),
+            diff: d,
+            images: vec![],
+            change: Some(Arc::new(Change { path: full, old: Some(text), new: updated })),
+        })
+    }
+
+    fn write(&self, a: &Value) -> Result<Out> {
+        let (p, content) = (text_arg(a, "path")?, text_arg(a, "content")?);
+        let full = self.path(p, true)?;
+        let mut new_file = false;
+        let old = match fs::read(&full) {
+            Ok(b) => {
+                match self.seen.lock().unwrap().get(&full) {
+                    None => return Err(format!("{p} already exists. Read it first, or use edit_file.")),
+                    Some(h) if *h != hash(&b) => {
+                        return Err(format!("{p} changed since you read it. Read it again."));
+                    }
+                    _ => {}
+                }
+                String::from_utf8_lossy(&b).into_owned()
+            }
+            Err(_) => {
+                new_file = true;
+                String::new()
+            }
+        };
+        if content.contains("[hidden secret]") && !old.contains("[hidden secret]") {
+            return Err("the content contains the placeholder [hidden secret]; use edit_file and leave that line alone".into());
+        }
+        let d = diff(&old, content);
+        self.may_change(&format!("Write {p}?"), &show(&d), "edit files")?;
+        self.save(&full, content)?;
+        let (plus, minus) = counts(&d);
+        Ok(Out {
+            text: format!("Wrote {p}.{}", self.tests_of(&full)),
+            summary: format!("+{plus} -{minus}"),
+            diff: d,
+            images: vec![],
+            change: Some(Arc::new(Change {
+                path: full,
+                old: (!new_file).then_some(old),
+                new: content.into(),
+            })),
+        })
+    }
+
+    /// Names the tests that use what this file defines, so the model can run just those.
+    fn tests_of(&self, full: &Path) -> String {
+        let Ok(rel) = full.strip_prefix(&self.root) else { return String::new() };
+        let list = self.brain.lock().unwrap().tests_for(&rel.to_string_lossy());
+        if list.is_empty() { String::new() } else { format!(" Tests that use it: {}", list.join(", ")) }
+    }
+
+    fn walk(&self, a: &Value) -> Result<ignore::Walk> {
+        let dir = match a["path"].as_str().filter(|p| !p.is_empty()) {
+            Some(p) => self.path(p, false)?,
+            None => self.root.clone(),
+        };
+        if !dir.exists() {
+            return Err(format!("{} does not exist", a["path"].as_str().unwrap_or("")));
+        }
+        let mut w = ignore::WalkBuilder::new(&dir);
+        w.require_git(false)
+            .hidden(false)
+            .filter_entry(|e| !matches!(e.file_name().to_str(), Some(".git" | ".brain" | "node_modules")));
+        if let Some(g) = a["glob"].as_str().filter(|g| !g.is_empty()) {
+            let mut o = ignore::overrides::OverrideBuilder::new(&dir);
+            o.add(g).map_err(|e| format!("glob: {e}"))?;
+            w.overrides(o.build().map_err(|e| format!("glob: {e}"))?);
+        }
+        Ok(w.build())
+    }
+
+    fn shown(&self, p: &Path) -> String {
+        p.strip_prefix(&self.root).unwrap_or(p).display().to_string()
+    }
+
+    fn search(&self, a: &Value) -> Result<Out> {
+        let pattern = text_arg(a, "pattern")?;
+        let re = RegexBuilder::new(pattern)
+            .case_insensitive(truthy(a, "ignore_case"))
+            .build()
+            .or_else(|_| RegexBuilder::new(&regex::escape(pattern)).build())
+            .map_err(|e| e.to_string())?;
+        let (mut s, mut hits, mut files) = (String::new(), 0, 0);
+        for e in self.walk(a)?.flatten() {
+            if self.cancel.is_stopped() {
+                return Err("Stopped by the user.".into());
+            }
+            let small = e.metadata().is_ok_and(|m| m.is_file() && m.len() < 2 << 20);
+            if !small || is_secret_file(e.path()) {
+                continue;
+            }
+            let Ok(b) = fs::read(e.path()) else { continue };
+            if b[..b.len().min(1024)].contains(&0) {
+                continue;
+            }
+            let text = String::from_utf8_lossy(&b);
+            let before = hits;
+            for (i, line) in text.lines().enumerate().filter(|(_, l)| re.is_match(l)) {
+                hits += 1;
+                if hits <= 200 && hits - before <= 40 {
+                    s += &format!(
+                        "{}:{}: {}\n",
+                        self.shown(e.path()),
+                        i + 1,
+                        crate::text::head(line.trim_end(), 300)
+                    );
+                }
+            }
+            files += (hits > before) as usize;
+        }
+        if hits == 0 {
+            return out("No matches.", "no matches");
+        }
+        if s.lines().count() < hits {
+            s += &format!("({hits} matches in total; narrow the search to see the rest)\n");
+        }
+        out(middle_cut(&s, MAX_OUTPUT), format!("{hits} matches in {files} files"))
+    }
+
+    fn list(&self, a: &Value) -> Result<Out> {
+        let mut v: Vec<_> = self
+            .walk(a)?
+            .flatten()
+            .filter(|e| e.file_type().is_some_and(|t| t.is_file()))
+            .map(|e| (e.metadata().ok().and_then(|m| m.modified().ok()), self.shown(e.path())))
+            .collect();
+        v.sort_by(|x, y| y.0.cmp(&x.0).then(x.1.cmp(&y.1)));
+        let n = v.len();
+        let mut s: String = v.iter().take(300).map(|(_, p)| format!("{p}\n")).collect();
+        match n {
+            0 => s = "No files.".into(),
+            301.. => s += &format!("({n} files in total)\n"),
+            _ => {}
+        }
+        out(s, format!("{n} files"))
+    }
+
+    // ---- commands ---------------------------------------------------------------------------
+
+    fn shell(&self, id: u64, a: &Value) -> Result<Out> {
+        let line = text_arg(a, "command")?;
+        let mut verdict = safety::classify(line, &self.root);
+        let boxed = sandbox::available();
+        if verdict == Verdict::Allow && truthy(a, "network") {
+            verdict = Verdict::Check { why: "this uses the internet".into(), network: true };
+        }
+        if verdict == Verdict::Allow && !boxed {
+            verdict =
+                Verdict::Check { why: "this computer has no sandbox to run it in".into(), network: true };
+        }
+        if self.mode() == Mode::Plan && (verdict != Verdict::Allow || safety::writes_files(line)) {
+            return Err("Plan mode is on: only commands that read are allowed.".into());
+        }
+        let rule = self.rules.command(line, &self.root);
+        if let Decision::Block(r) = &rule {
+            return Err(format!("The user's rule `{r}` blocks this command. Do not work around it."));
+        }
+        // A rule never covers internet access that only the model asked for.
+        let asked_net = truthy(a, "network") && safety::classify(line, &self.root) == Verdict::Allow;
+        let ruled = rule == Decision::Allow && !asked_net;
+        let key: String = line.split_whitespace().take(2).collect::<Vec<_>>().join(" ");
+        let (use_box, network) = match verdict {
+            Verdict::Deny(why) => return Err(format!("This command is never allowed: {why}.")),
+            Verdict::Ask(why) => {
+                if !ruled {
+                    self.ask(
+                        "Run this command?",
+                        line,
+                        &format!("{why}; it runs outside the sandbox"),
+                        None,
+                    )?;
+                }
+                (false, true)
+            }
+            Verdict::Check { network, .. } if ruled => (boxed, network),
+            Verdict::Check { why, network } => {
+                match self.mode() {
+                    Mode::Ask => self.ask("Run this command?", line, &why, Some(key))?,
+                    _ => self.judge(line, &why, Some(key))?,
+                }
+                (boxed, network)
+            }
+            Verdict::Allow => {
+                if self.mode() == Mode::Ask && safety::writes_files(line) && !ruled {
+                    self.ask("Run this command?", line, "this changes files", Some(key))?;
+                }
+                (true, false)
+            }
+        };
+        if let Decision::Ask(r) = rule {
+            self.ask("Run this command?", line, &format!("your rule `{r}` asks for this"), None)?;
+        }
+        let secs = number(a, "timeout").unwrap_or(120).clamp(1, 1200);
+        let o = self.execute(id, line, use_box, network, secs)?;
+        if safety::writes_files(line) {
+            self.unchecked.store(true, Ordering::Relaxed);
+        }
+        if o.code == Some(0) && self.check.as_deref() == Some(line.trim()) {
+            self.unchecked.store(false, Ordering::Relaxed);
+            self.self_checked.store(true, Ordering::Relaxed);
+        }
+        let mut text = shell::plain(&o.text);
+        let took = format!("{:.1}s", o.took.as_secs_f64());
+        let summary = match o.code {
+            Some(0) => took,
+            Some(c) => {
+                text += &format!("\n(exit code {c})");
+                format!("exit code {c}, {took}")
+            }
+            None if o.timed_out => {
+                text += &format!("\n(stopped after {secs} seconds)");
+                format!("stopped after {secs}s")
+            }
+            None => {
+                text += "\n(stopped)";
+                "stopped".into()
+            }
+        };
+        if use_box && !network && o.code != Some(0) && no_internet(&text) {
+            text += "\n(This ran without internet. If it needs the internet, run it again with network set to true.)";
+        }
+        if text.trim().is_empty() {
+            text = "(no output)".into();
+        }
+        out(middle_cut(&text, MAX_OUTPUT), summary)
+    }
+
+    fn execute(&self, id: u64, line: &str, use_box: bool, network: bool, secs: u64) -> Result<shell::Output> {
+        let sh = if Path::new("/bin/bash").exists() { "/bin/bash" } else { "/bin/sh" };
+        let argv = [sh.to_string(), "-c".into(), line.to_string()];
+        let mut cmd = match use_box {
+            true => {
+                let mut limits = Limits::project(&self.root, network);
+                limits.protect.extend(self.locked.iter().cloned());
+                sandbox::wrap(&argv, &limits).ok_or("no sandbox on this system")?
+            }
+            false => {
+                let mut c = Command::new(&argv[0]);
+                c.args(&argv[1..]);
+                c
+            }
+        };
+        cmd.current_dir(&self.root);
+        if use_box {
+            for (k, _) in std::env::vars_os().filter(|(k, _)| secret_env(&k.to_string_lossy())) {
+                cmd.env_remove(k);
+            }
+        }
+        cmd.envs([
+            ("CI", "1"),
+            ("NO_COLOR", "1"),
+            ("GIT_TERMINAL_PROMPT", "0"),
+            ("PAGER", "cat"),
+            ("GIT_PAGER", "cat"),
+            ("GIT_EDITOR", "true"),
+            // A project's own settings must not start a program whenever git looks at it.
+            ("GIT_CONFIG_COUNT", "1"),
+            ("GIT_CONFIG_KEY_0", "core.fsmonitor"),
+            ("GIT_CONFIG_VALUE_0", "false"),
+            ("PYTHONDONTWRITEBYTECODE", "1"),
+        ]);
+        shell::run(cmd, None, Duration::from_secs(secs), &self.cancel, &mut |l| {
+            self.ui.event(Event::ToolProgress {
+                id,
+                text: self.redactor.clean(&one_line(&shell::plain(l), 120)),
+            })
+        })
+        .map_err(|e| e.to_string())
+    }
+
+    /// Runs the project's own check. Returns whether it passed, and its output.
+    pub fn run_check(&self) -> Option<(bool, String)> {
+        let line = self.check.as_deref()?;
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let title = format!("Check {line}");
+        self.ui.event(Event::ToolStart { id, title: title.clone(), name: "check".into(), path: None });
+        let (ok, text, summary) = match self.execute(id, line, sandbox::available(), false, 900) {
+            Ok(o) => {
+                let ok = o.code == Some(0);
+                let time = format!("{:.1}s", o.took.as_secs_f64());
+                let mut text = shell::plain(&o.text);
+                if no_internet(&text) && !ok {
+                    text += "\n(The check runs without internet.)";
+                }
+                (ok, text, if ok { format!("passed, {time}") } else { format!("failed, {time}") })
+            }
+            Err(e) => (false, e.clone(), e),
+        };
+        let text = self.redactor.clean(&middle_cut(&text, 12_000));
+        let output = text.clone();
+        self.ui.event(Event::ToolEnd { id, title, ok, summary, diff: vec![], output, change: None });
+        Some((ok, text))
+    }
+
+    // ---- web --------------------------------------------------------------------------------
+
+    fn read_web(&self, a: &Value) -> Result<Out> {
+        let url = text_arg(a, "url")?.trim();
+        let host = web::host(url).ok_or("this is not a web address")?;
+        let same = |x: &str| {
+            let x = x.split('#').next().unwrap_or(x).trim_end_matches('/');
+            x == url.split('#').next().unwrap_or(url).trim_end_matches('/')
+        };
+        let typed = self
+            .request
+            .lock()
+            .unwrap()
+            .split(|c: char| c.is_whitespace() || "<>\"'`()[]".contains(c))
+            .any(|w| same(w.trim_end_matches(['.', ',', ';', ':', '!', '?'])));
+        // An address can carry data out, so one that the model made up needs a second look.
+        if !typed
+            && !self.found.lock().unwrap().iter().any(|f| same(f))
+            && self.rules.tool("read_web") != Decision::Allow
+        {
+            let action = format!("read the web page {url}");
+            let key = Some(format!("web {host}"));
+            match self.mode() {
+                Mode::Ask => self.ask("Open this page?", url, "", key)?,
+                _ => self.judge(&action, "the address goes out to the internet", key)?,
+            }
+        }
+        let local = typed && matches!(host.as_str(), "localhost" | "127.0.0.1");
+        match web::read(url, local, &self.cancel).map_err(|e| e.message)? {
+            Page::Moved(to) => {
+                out(format!("This page moved to {to}. Open that address to read it."), "moved")
+            }
+            Page::Text { url, title, text } => {
+                let from = number(a, "offset").unwrap_or(0) as usize;
+                let rest = crate::text::tail(&text, text.len().saturating_sub(from));
+                let part = crate::text::head(rest, MAX_OUTPUT);
+                if part.is_empty() {
+                    return out(format!("{url} has no more text."), "no text");
+                }
+                let mut s = format!("{title}\n{url}\n\n{part}");
+                if part.len() < rest.len() {
+                    let next = text.len() - rest.len() + part.len();
+                    s += &format!("\n({} characters in total; continue with offset {next})", text.len());
+                }
+                out(s, if title.is_empty() { host } else { one_line(&title, 80) })
+            }
+        }
+    }
+
+    fn search_web(&self, a: &Value) -> Result<Out> {
+        let query = self.redactor.clean(text_arg(a, "query")?);
+        let (name, url, key) = self.router.search_service().ok_or("no search service is set up")?;
+        if self.mode() == Mode::Ask && self.rules.tool("search_web") != Decision::Allow {
+            self.ask(
+                "Search the web?",
+                &query,
+                &format!("the words go to {name}"),
+                Some("search_web".into()),
+            )?;
+        }
+        let hits = web::search(&name, Some(&url), key.as_ref(), crate::text::head(&query, 400), &self.cancel)
+            .map_err(|e| e.message)?;
+        if hits.is_empty() {
+            return out("No results.", "no results");
+        }
+        self.found.lock().unwrap().extend(hits.iter().map(|h| h.url.clone()));
+        let s: String = hits.iter().map(|h| format!("{}\n{}\n{}\n\n", h.title, h.url, h.text)).collect();
+        out(s, format!("{} results", hits.len()))
+    }
+
+    // ---- media and extensions ---------------------------------------------------------------
+
+    fn media(&self, id: u64, a: &Value) -> Result<Out> {
+        let kind = match text_arg(a, "kind")? {
+            "image" => Kind::Image,
+            "video" => Kind::Video,
+            "speech" => Kind::Tts,
+            "music" => Kind::Music,
+            "transcript" => Kind::Speech,
+            k => return Err(format!("`{k}` is not a kind of media")),
+        };
+        let input = match a["input"].as_str().filter(|p| !p.is_empty()) {
+            Some(p) => Some(fs::read(self.path(p, false)?).map_err(|e| self.missing(p, &e))?),
+            None => None,
+        };
+        let model =
+            self.router.media_model(kind, a["model"].as_str().filter(|m| !m.is_empty()), input.is_some())?;
+        let provider = self.router.tensorfactory();
+        if kind == Kind::Speech {
+            let (text, cost) = provider
+                .transcribe(&model, &input.ok_or("`input` is missing")?)
+                .map_err(|e| e.to_string())?;
+            self.router.charge(cost);
+            return out(if text.is_empty() { "(no speech found)".into() } else { text }, "transcribed");
+        }
+        if self.mode() == Mode::Plan {
+            return Err("Plan mode is on: nothing may be made.".into());
+        }
+        let s = |k: &str| a[k].as_str().filter(|v| !v.is_empty()).map(String::from);
+        let req = MediaRequest {
+            prompt: s("prompt").ok_or("`prompt` is missing")?,
+            size: s("size"),
+            seconds: number(a, "seconds"),
+            lyrics: s("lyrics"),
+            voice: s("voice"),
+            input,
+        };
+        let path = text_arg(a, "path")?;
+        self.path(path, true)?;
+        let price = estimate(&model, &req);
+        let limit = self.router.config.read().unwrap().spend_limit_usd;
+        if self.router.spent() + price > limit {
+            return Err(format!(
+                "this would pass the user's spending limit of {}",
+                touchdown_models::catalog::dollars(limit)
+            ));
+        }
+        let label = touchdown_models::catalog::dollars(price);
+        if self.mode() == Mode::Ask || price > 0.05 {
+            self.ask(
+                &format!("Make this for about {label}?"),
+                &format!("{} with {}\n{}", text_arg(a, "kind")?, model.id, req.prompt),
+                "",
+                Some(format!("media {}", model.id)),
+            )?;
+        }
+        if let Some(what) = match kind {
+            Kind::Image => Some("Generating image"),
+            Kind::Video => Some("Generating video"),
+            _ => None,
+        } {
+            let (shape, label) = frame(&model, &req);
+            let prompt = self.redactor.clean(&req.prompt);
+            self.ui.event(Event::Making { id, what, prompt, shape, label });
+        }
+        let made = provider
+            .make(&model, &req, &self.cancel, &mut |t| {
+                self.ui.event(Event::ToolProgress { id, text: t.into() })
+            })
+            .map_err(|e| e.to_string())?;
+        self.router.charge(made.cost);
+        // The name must match what the file really is.
+        let path = Path::new(path).with_extension(made.extension).to_string_lossy().into_owned();
+        let full = self.path(&path, true)?;
+        if let Some(d) = full.parent() {
+            fs::create_dir_all(d).map_err(|e| e.to_string())?;
+        }
+        fs::write(&full, &made.bytes).map_err(|e| format!("{path}: {e}"))?;
+        let done = out(
+            format!("Saved {path} ({} KB).", made.bytes.len() / 1024 + 1),
+            format!("{path}, {}", touchdown_models::catalog::dollars(made.cost)),
+        );
+        if kind == Kind::Image {
+            self.ui.event(Event::Picture { id, bytes: Arc::new(made.bytes) });
+        }
+        done
+    }
+
+    fn external(&self, name: &str, a: &Value) -> Result<Out> {
+        for s in &self.servers {
+            let Some(t) = s.tools.iter().find(|t| full_name("mcp", &s.name, &t.name) == name) else {
+                continue;
+            };
+            let ruled = self.rules.tool(name) == Decision::Allow && self.mode() != Mode::Plan;
+            if !s.is_read_only(&t.name) && !ruled {
+                let action = format!("{} {} {}", s.name, t.name, a);
+                match self.mode() {
+                    Mode::Plan => return Err("Plan mode is on: this tool may change things.".into()),
+                    Mode::Ask => self.ask("Use this tool?", &action, "", Some(name.into()))?,
+                    Mode::Auto => self.judge(&action, "an outside tool", Some(name.into()))?,
+                }
+            }
+            return out(middle_cut(&s.call(&t.name, a.clone(), &self.cancel)?, MAX_OUTPUT), "done");
+        }
+        for p in &self.plugins {
+            let Some(t) = p.tools.iter().find(|t| full_name("plugin", &p.name, &t.name) == name) else {
+                continue;
+            };
+            if p.permissions.write_project {
+                self.may_change(
+                    &format!("Let plugin {} change files?", p.name),
+                    &format!("{} {a}", t.name),
+                    name,
+                )?;
+                self.unchecked.store(true, Ordering::Relaxed);
+            }
+            return out(
+                middle_cut(&p.call(&t.name, a.clone(), &self.root, &self.cancel)?, MAX_OUTPUT),
+                "done",
+            );
+        }
+        Err(format!("there is no tool `{name}`"))
+    }
+}
+
+fn no_internet(text: &str) -> bool {
+    [
+        "Could not resolve",
+        "could not resolve",
+        "ENOTFOUND",
+        "EAI_AGAIN",
+        "getaddrinfo",
+        "nodename nor servname",
+        "Network is unreachable",
+        "network is unreachable",
+        "dns error",
+        "ECONNREFUSED",
+        "Operation not permitted (os error 1)",
+        "Temporary failure in name resolution",
+    ]
+    .iter()
+    .any(|s| text.contains(s))
+}
+
+fn show(d: &[DiffLine]) -> String {
+    use crate::diff::Change::*;
+    d.iter()
+        .take(60)
+        .map(|l| {
+            format!(
+                "{}{}\n",
+                match l.change {
+                    Same => ' ',
+                    Added => '+',
+                    Removed => '-',
+                },
+                l.text
+            )
+        })
+        .collect()
+}
+
+/// Matches whole lines while ignoring spaces at line ends and a shared difference in indentation.
+fn loose_replace(text: &str, old: &str, new: &str) -> Option<String> {
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let want: Vec<&str> = old.trim_matches('\n').lines().collect();
+    if want.iter().all(|l| l.trim().is_empty()) || want.len() > lines.len() {
+        return None;
+    }
+    let indent = |l: &str| l.len() - l.trim_start().len();
+    let first = want.iter().position(|l| !l.trim().is_empty())?;
+    let fits = |at: usize| {
+        let shift = indent(lines[at + first]) as isize - indent(want[first]) as isize;
+        want.iter().zip(&lines[at..]).all(|(w, l)| {
+            w.trim() == l.trim() && (w.trim().is_empty() || indent(l) as isize - indent(w) as isize == shift)
+        })
+    };
+    let mut hits = (0..=lines.len() - want.len()).filter(|i| fits(*i));
+    let at = hits.next()?;
+    if hits.next().is_some() {
+        return None;
+    }
+    let have = &lines[at + first][..indent(lines[at + first])];
+    let gave = &want[first][..indent(want[first])];
+    let mut middle: String = new
+        .trim_matches('\n')
+        .lines()
+        .map(|l| match l.strip_prefix(gave) {
+            _ if l.trim().is_empty() => "\n".to_string(),
+            Some(rest) => format!("{have}{rest}\n"),
+            None => format!("{l}\n"),
+        })
+        .collect();
+    let end = at + want.len();
+    if !lines[end - 1].ends_with('\n') {
+        middle.pop();
+    }
+    Some(lines[..at].concat() + &middle + &lines[end..].concat())
+}
+
+fn not_found(p: &str, text: &str, old: &str) -> String {
+    let first = old.lines().map(str::trim).find(|l| l.len() > 3).unwrap_or("");
+    let near: Vec<String> = text
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| !first.is_empty() && l.contains(first))
+        .take(3)
+        .map(|(i, _)| (i + 1).to_string())
+        .collect();
+    match near.is_empty() {
+        true => format!("`old` was not found in {p}. Read the file again and copy the text exactly."),
+        false => format!(
+            "`old` was not found in {p}, though its first line is on line {}. Read that part and copy it exactly.",
+            near.join(", ")
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loose_edits_keep_the_files_indentation() {
+        let text = "fn a() {\n    if x {\n        go();\n    }\n}\n";
+        let got = loose_replace(text, "if x {\n    go();\n}", "if y {\n    stop();\n}").unwrap();
+        assert_eq!(got, "fn a() {\n    if y {\n        stop();\n    }\n}\n");
+        assert!(
+            loose_replace("a \nb\na \nb\n", "a\nb", "c").is_none(),
+            "two matches are not guessed between"
+        );
+        assert_eq!(loose_replace("a  \nb", "a\nb", "c\nd").unwrap(), "c\nd");
+    }
+}

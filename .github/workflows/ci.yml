@@ -1,0 +1,57 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  # The release workflow runs the same checks before it publishes.
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  style:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: node packaging/version.mjs check
+      - run: node --test packaging/*.test.mjs
+      - run: shellcheck install.sh packaging/*.sh
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y bubblewrap
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo test --workspace --locked
+
+  # The oldest Rust that the README promises.
+  oldest-rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          rust=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)
+          rustup toolchain install "$rust" --profile minimal
+          cargo "+$rust" check --workspace --locked
+
+  # Builds the packages for one system and installs them, so a release holds no surprises.
+  packages:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo build --release --locked
+      - run: |
+          size=$(stat -c %s target/release/touchdown)
+          echo "The program has $size bytes"
+          [ "$size" -lt 15000000 ] || { echo "It must stay under 15 MB"; exit 1; }
+          packaging/archive.sh target/release linux-x64 dist
+          ALLOW_MISSING=1 node packaging/build.mjs "$(node packaging/version.mjs show)" "$GITHUB_REPOSITORY" @deepvariance/touchdown dist out
+          packaging/test.sh dist out

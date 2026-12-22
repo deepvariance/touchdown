@@ -1,0 +1,1 @@
+Add quoted field support to parse_line in csvlite.py: a field in double quotes may contain commas, and "" inside quotes means one quote. Raise ValueError if a quote is never closed. Do not change the tests.

@@ -1,0 +1,1 @@
+Customers report wrong order totals. There are several separate mistakes across the shop package. The tests and docstrings describe the right behaviour. Find and fix all of them without changing the tests.

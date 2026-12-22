@@ -1,0 +1,1 @@
+Rename the function fetch_user to load_user everywhere, and make it take a keyword-only argument `active_only` (default False) that raises LookupError for inactive users. The login code must use active_only=True. Update the tests in tests/ that use the old name and make everything pass.

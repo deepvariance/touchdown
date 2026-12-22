@@ -1,0 +1,141 @@
+# Runs when a maintainer pushes a version tag such as v0.1.0. It checks, builds and tries out everything first.
+# Then it waits: a person must approve the "release" environment before anything is published
+# (Settings > Environments > release > Required reviewers). CONTRIBUTING.md explains each step.
+#
+# The GitHub release always happens. The others start once their settings exist
+# (Settings > Secrets and variables > Actions):
+#   variable NPM_PACKAGE   such as @deepvariance/touchdown     + this file as trusted publisher of all five npm packages
+#   variable HOMEBREW_TAP  such as deepvariance/homebrew-tap  + secret HOMEBREW_TAP_KEY, a deploy key that can write
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+concurrency: release
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: plan
+        run: |
+          version=$(node packaging/version.mjs show)
+          [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "The tag does not match $version in Cargo.toml"; exit 1; }
+          [ "$(node packaging/version.mjs ready)" = true ] || { echo "The changelog has no part for $version"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  check:
+    needs: plan
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    needs: plan
+    strategy:
+      matrix:
+        include:
+          - { os: macos-latest, target: aarch64-apple-darwin, name: darwin-arm64 }
+          - { os: macos-latest, target: x86_64-apple-darwin, name: darwin-x64 }
+          # musl: one program without outside libraries, for every Linux.
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl, name: linux-x64 }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, name: linux-arm64 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: rustup toolchain install stable --profile minimal --target ${{ matrix.target }}
+      - run: cargo build --release --locked --target ${{ matrix.target }}
+      - run: packaging/archive.sh target/${{ matrix.target }}/release ${{ matrix.name }} dist
+      - uses: actions/upload-artifact@v7
+        with: { name: "touchdown-${{ matrix.name }}", path: dist }
+
+  package:
+    needs: [plan, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with: { path: dist, pattern: "touchdown-*", merge-multiple: true }
+      - env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          NPM_PACKAGE: ${{ vars.NPM_PACKAGE || '@deepvariance/touchdown' }}
+        run: |
+          node packaging/build.mjs "$VERSION" "$GITHUB_REPOSITORY" "$NPM_PACKAGE" dist out
+          cp packaging/publish.sh out/
+          node packaging/version.mjs notes > out/notes.md
+          # Packed, because uploads forget which files are programs.
+          tar -czf packages.tar.gz dist out
+      - uses: actions/upload-artifact@v7
+        with: { name: packages, path: packages.tar.gz }
+
+  # Installs the finished files on every system before anybody else can.
+  try:
+    needs: package
+    strategy:
+      matrix:
+        os: [macos-latest, macos-15-intel, ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with: { name: packages }
+      - run: |
+          tar -xzf packages.tar.gz
+          packaging/test.sh dist out
+
+  release:
+    needs: [plan, check, try]
+    environment: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with: { name: packages }
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          tar -xzf packages.tar.gz
+          case "$VERSION" in *-*) kind=--prerelease ;; *) kind=--latest ;; esac
+          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$VERSION" \
+            --notes-file out/notes.md "$kind" dist/touchdown-*.tar.gz dist/touchdown-*.sha256 out/install.sh
+
+  npm:
+    if: vars.NPM_PACKAGE != ''
+    needs: release
+    runs-on: ubuntu-latest
+    # npm recognises this workflow by its identity, so there is no token to steal.
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v7
+        with: { node-version: 24, registry-url: "https://registry.npmjs.org" }
+      - uses: actions/download-artifact@v8
+        with: { name: packages }
+      - run: |
+          tar -xzf packages.tar.gz
+          out/publish.sh out/npm
+
+  homebrew:
+    # Homebrew has no place for previews.
+    if: vars.HOMEBREW_TAP != '' && !contains(needs.plan.outputs.version, '-')
+    needs: [plan, release]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with: { name: packages }
+      - uses: actions/checkout@v7
+        with: { repository: "${{ vars.HOMEBREW_TAP }}", ssh-key: "${{ secrets.HOMEBREW_TAP_KEY }}", path: tap }
+      - env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          tar -xzf packages.tar.gz
+          mkdir -p tap/Formula && cp out/homebrew/touchdown.rb tap/Formula/
+          cd tap && git add -A
+          git diff --cached --quiet && { echo "Already up to date"; exit 0; }
+          git -c user.name=touchdown -c user.email=touchdown@users.noreply.github.com commit -m "touchdown $VERSION"
+          git push

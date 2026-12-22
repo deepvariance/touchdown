@@ -1,0 +1,24 @@
+# Changelog
+
+The format follows [Keep a Changelog](https://keepachangelog.com), and versions follow [Semantic Versioning](https://semver.org).
+
+## Unreleased
+
+First version.
+
+- Agent loop that edits, runs the project's check and fixes failures, with a stronger model as backup
+- `.brain`: a private map of the code, notes and conversations
+- Providers: TensorFactory, OpenAI, Anthropic, Google, OpenRouter, DeepSeek, Groq, Mistral, xAI, Ollama, LM Studio and others by address
+- Full-screen app that follows the window size, with scrolling, copying, a model list and steering while it works
+- Images, video, speech, music and transcripts, with pictures shown in the terminal
+- Sandbox, fixed safety rules, a second model for risky commands, spending limit and undo
+- `/rewind`: back to an earlier message, with the chat, the files, or both
+- Long conversations are shortened but keep their newest messages word for word
+- `/btw` for questions on the side, `/context` to see what fills the model's memory
+- `touchdown run --json` and `--session` for scripts, `touchdown acp` for editors
+- Reading web pages, and searching with Brave, Tavily, Exa or SearXNG
+- Sign-in with a ChatGPT plan
+- Your own rules: allow, ask or block commands, and protect files
+- The model is told which tests use the file it changed
+- Skills, tool servers (MCP) on your computer or at a web address, hooks, plugins and parallel agents
+- Installers for curl, npm, bun and Homebrew

@@ -1,0 +1,1 @@
+Add support for unary minus, the power operator ** (right associative, binds tighter than unary minus on its left), and parentheses to the calculator. The tests describe what is expected. Do not change the tests.

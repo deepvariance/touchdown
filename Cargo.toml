@@ -1,0 +1,40 @@
+[workspace]
+resolver = "3"
+members = ["crates/cli", "crates/tui", "crates/core", "crates/brain", "crates/models"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+rust-version = "1.88"
+repository = "https://github.com/deepvariance/touchdown"
+publish = false
+
+[workspace.dependencies]
+touchdown-models = { path = "crates/models" }
+touchdown-brain = { path = "crates/brain" }
+touchdown-core = { path = "crates/core" }
+touchdown-tui = { path = "crates/tui" }
+crossterm = "0.29"
+ignore = "0.4"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+libc = "0.2"
+regex = "1"
+# Already here as part of the encryption that https needs.
+ring = "0.17"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+toml = "0.9"
+unicode-width = "0.2"
+ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
+
+# Small and fast for users; quick to rebuild for developers.
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[profile.dev]
+debug = "line-tables-only"

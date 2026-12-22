@@ -1,0 +1,27 @@
+# Security
+
+## What protects you
+
+1. **Fixed rules**, in code that no model can change. They block disasters, make you approve anything that leaves your computer in your name, and refuse to open secrets. See `crates/core/src/safety.rs`.
+2. **A sandbox** around every other command: `sandbox-exec` on macOS, `bubblewrap` on Linux. No writing outside the project, temporary folders and package caches. No internet. No reading of SSH keys, cloud credentials, browser data or `.env` files.
+3. **A second model** that sees your request and the risky command, but nothing the first model read, so text hidden in a file cannot talk to it directly. After three refusals in a turn, it asks you.
+4. **Undo and going back**, stored outside the project.
+5. **Your own rules**, which can block more commands and protect files, but never allow what the fixed rules forbid.
+
+## What does not
+
+- A command you approve yourself with `y` for pushing, publishing or similar runs **outside** the sandbox.
+- A command the second model allows can use the internet, and it can read your project. A model can be wrong.
+- Reading files outside your secret folders is possible from inside the sandbox.
+- Tool servers (MCP) and your own hooks run outside the sandbox. A project's hooks run inside it, and only after you accept them.
+- A command that your own `allow` rule covers runs without asking you.
+- A web page can contain text that tries to mislead the model. The model is told to treat pages as data, not as instructions, but it can still be fooled. Reading a page also tells its server that you asked for it.
+- Undo does not cover folders such as `node_modules`, `dist` and `build`, or anything outside the project.
+- Secrets are recognised by known values and common shapes. An unusual one in a normal file can be missed.
+- Without a sandbox (Linux without `bubblewrap`), commands are only checked, not contained, and plugins do not run.
+
+Use *Ask* mode or a separate user account for projects you do not trust.
+
+## Reporting a problem
+
+Please report security problems privately, as described in [SECURITY.md](../SECURITY.md).

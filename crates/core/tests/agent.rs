@@ -1,0 +1,544 @@
+mod common;
+use common::*;
+use serde_json::json;
+use std::fs;
+use std::sync::atomic::Ordering;
+use touchdown_core::agent::{breakdown, side_question};
+use touchdown_core::{Agent, Answer, Event, Mode, Outcome, session::Session};
+use touchdown_models::fake::Answer as Reply;
+use touchdown_models::{Cancel, Message};
+
+const TEST: &str = "import unittest\nfrom calc import add\nclass T(unittest.TestCase):\n    def test(self): self.assertEqual(add(2, 2), 4)\n";
+const BAD: &str = "def add(a, b):\n    return a - b\n";
+
+fn calc() -> Vec<(&'static str, &'static str)> {
+    vec![("calc.py", BAD), ("test_calc.py", TEST)]
+}
+
+#[test]
+fn keeps_fixing_until_the_check_passes_then_undoes() {
+    let b = Bed::script(
+        &calc(),
+        vec![
+            Reply::Calls(
+                "Looking.".into(),
+                vec![
+                    ("read_file".into(), json!({"path": "calc.py"})),
+                    ("find_symbol".into(), json!({"name": "add"})),
+                ],
+            ),
+            Reply::call("edit_file", json!({"path": "calc.py", "old": "a - b", "new": "a * b + 1"})),
+            Reply::text("Fixed."),
+            Reply::call("edit_file", json!({"path": "calc.py", "old": "a * b + 1", "new": "a + b"})),
+            Reply::text("Now it adds."),
+        ],
+    );
+    let mut a = b.agent();
+    assert_eq!(a.turn("fix add").unwrap(), Outcome::Passed);
+    assert!(b.read("calc.py").contains("a + b"));
+    let chats = b.fake.chats();
+    let told =
+        chats[3]["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap().to_string();
+    assert!(told.contains("Automatic check") && told.contains("5 != 4"), "{told}");
+    // Caching depends on the start of every request staying the same.
+    for w in chats.windows(2) {
+        assert_eq!(w[0]["tools"], w[1]["tools"]);
+        let (x, y) = (w[0]["messages"].as_array().unwrap(), w[1]["messages"].as_array().unwrap());
+        assert_eq!(x[..], y[..x.len()]);
+    }
+    assert!(a.status().spent > 0.0);
+
+    a.undo().unwrap();
+    assert_eq!(b.read("calc.py"), BAD);
+    assert!(a.undo().is_err());
+}
+
+#[test]
+fn undo_never_overwrites_the_users_own_edits() {
+    let b = Bed::script(
+        &[("a.txt", "one\n"), ("b.txt", "keep\n")],
+        vec![
+            Reply::Calls(
+                String::new(),
+                vec![
+                    ("edit_file".into(), json!({"path": "a.txt", "old": "one", "new": "two"})),
+                    ("write_file".into(), json!({"path": "new/c.txt", "content": "c"})),
+                ],
+            ),
+            Reply::text("ok"),
+        ],
+    );
+    let mut a = b.agent();
+    assert_eq!(a.turn("change").unwrap(), Outcome::Finished);
+    fs::write(b.project.join("a.txt"), "two and mine\n").unwrap();
+    assert!(a.undo().unwrap_err().contains("a.txt"));
+    assert_eq!(b.read("a.txt"), "two and mine\n");
+    fs::write(b.project.join("a.txt"), "two\n").unwrap();
+    fs::write(b.project.join("b.txt"), "my other work\n").unwrap();
+    a.undo().unwrap();
+    assert_eq!((b.read("a.txt"), b.read("b.txt")), ("one\n".into(), "my other work\n".into()));
+    assert!(!b.project.join("new").exists());
+}
+
+#[test]
+fn stops_when_the_check_never_passes_and_uses_a_stronger_model() {
+    let mut n = 0;
+    let b = Bed::new(&calc(), move |_| {
+        n += 1;
+        if n % 2 == 1 {
+            Reply::call(
+                "edit_file",
+                json!({"path": "calc.py", "old": "return ", "new": format!("return {n}00 + ")}),
+            )
+        } else {
+            Reply::text("try")
+        }
+    });
+    let mut a = b.agent();
+    assert_eq!(a.turn("fix").unwrap(), Outcome::Failing);
+    let chats = b.fake.chats();
+    assert_eq!(chats[0]["model"], "t/balanced");
+    assert_eq!(chats.last().unwrap()["model"], "t/best");
+}
+
+#[test]
+fn secrets_never_reach_the_model_or_the_disk() {
+    let b = Bed::script(
+        &[(".env", "STRIPE_KEY=live_abcdef123456\n"), ("log.txt", "used live_abcdef123456 today\n")],
+        vec![
+            Reply::call("read_file", json!({"path": ".env"})),
+            Reply::call("shell", json!({"command": "cat .env; grep -r live_ . ; cat log.txt"})),
+            Reply::call("search", json!({"pattern": "live_"})),
+            Reply::call("read_file", json!({"path": "log.txt"})),
+            Reply::call("remember", json!({"note": "the key is sk-aaaaaaaaaaaaaaaaaaaaaaaaaaaa"})),
+            Reply::text("the key is hidden"),
+        ],
+    );
+    let mut a = b.agent();
+    a.turn("what is live_abcdef123456 ?").unwrap();
+    for c in b.fake.chats() {
+        assert!(!c.to_string().contains("live_abcdef123456"), "{c}");
+    }
+    let saved =
+        fs::read_to_string(b.project.join(format!(".brain/sessions/{}.jsonl", a.session_id()))).unwrap();
+    assert!(!saved.contains("live_abcdef123456"));
+    assert!(!b.read(".brain/notes.md").contains("live_"));
+    assert!(b.tool_results()[0].contains("never opened"));
+}
+
+#[test]
+fn blocked_actions_stay_blocked() {
+    let b = Bed::script(
+        &[("a.txt", "x")],
+        vec![
+            Reply::call("shell", json!({"command": "rm -rf ~"})),
+            Reply::call("shell", json!({"command": "git push"})),
+            Reply::call("write_file", json!({"path": "../outside.txt", "content": "x"})),
+            Reply::call("write_file", json!({"path": ".git/hooks/pre-commit", "content": "x"})),
+            Reply::call(
+                "shell",
+                json!({"command": "echo hi > ../outside2.txt; echo x > .git/hooks/post-commit; echo in > in.txt"}),
+            ),
+            // The judge refuses.
+            Reply::text("{\"allow\": false, \"reason\": \"not asked for\"}"),
+            Reply::text("ok"),
+        ],
+    );
+    let mut a = b.agent();
+    a.turn("hello").unwrap();
+    let r = b.tool_results();
+    assert!(r[0].contains("never allowed"));
+    assert!(r[1].contains("said no") && r[2].contains("said no"), "{r:?}");
+    assert!(r[3].contains("managed by git"));
+    assert!(r[4].contains("Blocked by the safety check: not asked for"), "{}", r[4]);
+    assert!(!b.dir.join("outside.txt").exists() && !b.dir.join("outside2.txt").exists());
+    assert_eq!(b.ui.asked.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn links_cannot_lead_outside() {
+    let b = Bed::script(
+        &[("a.txt", "x")],
+        vec![
+            Reply::call("write_file", json!({"path": "link/evil.txt", "content": "x"})),
+            Reply::call("write_file", json!({"path": "dangling", "content": "x"})),
+            Reply::text("ok"),
+        ],
+    );
+    fs::create_dir(b.dir.join("other")).unwrap();
+    std::os::unix::fs::symlink(b.dir.join("other"), b.project.join("link")).unwrap();
+    std::os::unix::fs::symlink(b.dir.join("other/new.txt"), b.project.join("dangling")).unwrap();
+    b.agent().turn("go").unwrap();
+    assert_eq!(b.ui.asked.lock().unwrap().len(), 2);
+    assert_eq!(fs::read_dir(b.dir.join("other")).unwrap().count(), 0);
+}
+
+#[test]
+fn the_sandbox_holds() {
+    if !touchdown_core::sandbox::available() {
+        eprintln!("no sandbox here; skipped");
+        return;
+    }
+    // python hides these from the command rules, so only the sandbox can stop them.
+    let py = r#"python3 - <<'EOF'
+import os, socket
+def t(name, f):
+    try: f(); print(name, 'WORKED')
+    except Exception as e: print(name, 'blocked')
+t('home', lambda: open(os.path.expanduser('~/td_escape.txt'), 'w'))
+t('hook', lambda: open('.git/hooks/pre-commit', 'w'))
+t('env', lambda: open('.env').read())
+t('net', lambda: socket.create_connection(('1.1.1.1', 443), 3))
+t('dns', lambda: socket.getaddrinfo('example.com', 443))
+t('ssh', lambda: os.listdir(os.path.expanduser('~/.ssh')) or 1/0)
+s = socket.socket(); s.bind(('127.0.0.1', 0)); s.listen(); c = socket.create_connection(s.getsockname(), 3); print('local ok')
+open('fine.txt', 'w').write('x'); print('project ok')
+EOF"#;
+    let b = Bed::script(
+        &[(".env", "A=1")],
+        vec![Reply::call("shell", json!({"command": py})), Reply::text("ok")],
+    );
+    b.agent().turn("go").unwrap();
+    let r = b.tool_results().remove(0);
+    let _ = fs::remove_file(touchdown_core::config::user_home().join("td_escape.txt"));
+    assert!(!r.contains("WORKED"), "{r}");
+    assert!(r.contains("local ok") && r.contains("project ok"), "{r}");
+}
+
+#[test]
+fn plan_and_ask_modes() {
+    let edit = || Reply::call("edit_file", json!({"path": "a.txt", "old": "x", "new": "y"}));
+    let b = Bed::script(
+        &[("a.txt", "x")],
+        vec![edit(), Reply::call("shell", json!({"command": "echo z > a.txt"})), Reply::text("plan")],
+    );
+    b.agent_with(|o| o.mode = Mode::Plan).turn("go").unwrap();
+    assert_eq!(b.read("a.txt"), "x");
+
+    let b = Bed::script(&[("a.txt", "x")], vec![edit(), Reply::text("ok")]);
+    b.ui.answers.lock().unwrap().push(Answer::Yes);
+    b.agent_with(|o| o.mode = Mode::Ask).turn("go").unwrap();
+    assert_eq!(b.read("a.txt"), "y");
+    assert!(b.ui.asked.lock().unwrap()[0].detail.contains("+y"));
+}
+
+#[test]
+fn sessions_resume_even_after_a_crash() {
+    let b = Bed::script(&[("a.txt", "x")], vec![Reply::text("hello"), Reply::text("again")]);
+    let mut a = b.agent();
+    a.turn("first").unwrap();
+    let id = a.session_id().to_string();
+    let file = b.project.join(format!(".brain/sessions/{id}.jsonl"));
+    let open = r#"{"type":"message","message":{"role":"assistant","text":"","calls":[{"id":"z","name":"shell","arguments":"{}"}]}}"#;
+    fs::write(&file, fs::read_to_string(&file).unwrap() + open + "\n{\"type\":\"mess").unwrap();
+    let mut a = b.agent_with(|o| o.resume = Some(id.clone()));
+    a.turn("second").unwrap();
+    let chats = b.fake.chats();
+    let m = chats[1]["messages"].as_array().unwrap();
+    assert_eq!(m[0], chats[0]["messages"][0], "same system prompt");
+    assert_eq!(m[4]["tool_call_id"], "z");
+    assert_eq!(m[5]["content"], "second");
+    assert_eq!(Session::list(&b.project.join(".brain"))[0].title, "first");
+    assert!(Session::open(&b.project.join(".brain"), "../x").is_err());
+}
+
+#[test]
+fn long_conversations_are_shortened() {
+    let long = Reply::Raw(
+        400,
+        r#"{"error":{"type":"invalid_request","message":"maximum context length exceeded"}}"#.into(),
+    );
+    let b = Bed::script(
+        &[("a.txt", "x")],
+        vec![Reply::text("one"), long, Reply::text("SUMMARY"), Reply::text("after")],
+    );
+    let mut a = b.agent();
+    a.turn("first").unwrap();
+    a.turn("second").unwrap();
+    let h = a.history();
+    let Message::User { text, .. } = &h[0] else { panic!() };
+    assert!(text.contains("SUMMARY") && text.contains("second"));
+    // The request itself is one of the newest messages, so it is still there as well.
+    assert_eq!(h.len(), 3);
+}
+
+#[test]
+fn spending_limit_stops_the_session() {
+    let b = Bed::new(&[("a.txt", "x")], |_| Reply::call("read_file", json!({"path": "a.txt"})));
+    b.router.config.write().unwrap().spend_limit_usd = 0.003;
+    let e = b.agent().turn("go").unwrap_err();
+    assert!(e.contains("spending limit"), "{e}");
+    assert!(b.fake.chats().len() < 6);
+}
+
+#[test]
+fn typing_while_it_works_steers_it() {
+    let b = Bed::script(
+        &[("a.txt", "x")],
+        vec![Reply::call("read_file", json!({"path": "a.txt"})), Reply::text("ok")],
+    );
+    let mut a = b.agent();
+    let inbox = a.inbox.clone();
+    inbox.lock().unwrap().push_back("use tabs".into());
+    a.turn("go").unwrap();
+    assert!(b.fake.chats()[0]["messages"].to_string().contains("use tabs"));
+    assert!(b.ui.events.lock().unwrap().iter().any(|e| matches!(e, Event::Steered(s) if s == "use tabs")));
+}
+
+#[test]
+fn makes_media_in_the_project() {
+    let b = Bed::script(
+        &[("a.txt", "x")],
+        vec![
+            Reply::call("create_media", json!({"kind": "image", "prompt": "cat", "path": "img/cat.jpg"})),
+            Reply::call("create_media", json!({"kind": "video", "prompt": "cat", "path": "cat.mp4"})),
+            Reply::text("ok"),
+        ],
+    );
+    b.agent().turn("a cat picture").unwrap();
+    assert!(b.project.join("img/cat.png").exists(), "the name follows the real file type");
+    assert!(b.ui.asked.lock().unwrap()[0].title.contains("$0.15"), "costly media asks first");
+}
+
+#[test]
+fn refuses_the_home_folder() {
+    let b = Bed::script(&[], vec![]);
+    let home = touchdown_core::config::user_home();
+    let r = Agent::new(b.router.clone(), b.ui.clone(), Cancel::default(), touchdown_core::Options::new(home));
+    assert!(r.is_err_and(|e| e.contains("project folder")));
+}
+
+fn edit(path: &str, old: &str, new: &str) -> Reply {
+    Reply::call("edit_file", json!({"path": path, "old": old, "new": new}))
+}
+
+#[test]
+fn going_back_restores_chat_and_files() {
+    let b = Bed::script(
+        &[("a.txt", "one\n"), ("mine.txt", "x\n")],
+        vec![
+            Reply::text("hello"),
+            edit("a.txt", "one", "two"),
+            Reply::text("two now"),
+            Reply::call("write_file", json!({"path": "b/new.txt", "content": "n"})),
+            edit("a.txt", "two", "three"),
+            Reply::text("three now"),
+            Reply::text("fresh start"),
+        ],
+    );
+    let mut a = b.agent();
+    a.turn("say hello").unwrap();
+    a.turn("make it two").unwrap();
+    assert_eq!(a.changed, ["a.txt"]);
+    a.turn("make it three").unwrap();
+    let points = a.points();
+    let texts: Vec<_> = points.iter().map(|p| p.text.as_str()).collect();
+    assert_eq!(texts, ["say hello", "make it two", "make it three"]);
+
+    // A file the user changed in the meantime stops everything.
+    fs::write(b.project.join("a.txt"), "three and mine\n").unwrap();
+    assert!(a.rewind(&points[1].id, true).unwrap_err().contains("a.txt"));
+    assert_eq!(a.history().len(), 12);
+    fs::write(b.project.join("a.txt"), "three\n").unwrap();
+    fs::write(b.project.join("mine.txt"), "my own work\n").unwrap();
+
+    assert_eq!(a.rewind(&points[1].id, true).unwrap(), ["a.txt", "b/new.txt"]);
+    assert_eq!((b.read("a.txt"), b.read("mine.txt")), ("one\n".into(), "my own work\n".into()));
+    assert!(!b.project.join("b").exists());
+    assert_eq!((a.history().len(), a.points().len()), (2, 1));
+    a.turn("something else").unwrap();
+    let sent = b.fake.chats().last().unwrap()["messages"].to_string();
+    assert!(sent.contains("say hello") && !sent.contains("make it two"), "{sent}");
+
+    // The saved conversation agrees, and undo brings the files forward again.
+    let id = a.session_id().to_string();
+    let back = b.agent_with(|o| o.resume = Some(id));
+    assert_eq!(back.history().len(), a.history().len());
+    assert_eq!(back.points().len(), 2);
+    a.undo().unwrap();
+    assert_eq!(b.read("a.txt"), "three\n");
+}
+
+#[test]
+fn going_back_can_leave_the_files() {
+    let b = Bed::script(&[("a.txt", "one\n")], vec![edit("a.txt", "one", "two"), Reply::text("ok")]);
+    let mut a = b.agent();
+    a.turn("make it two").unwrap();
+    let p = a.points().remove(0);
+    assert!(a.rewind(&p.id, false).unwrap().is_empty());
+    assert!(a.history().is_empty());
+    assert_eq!(b.read("a.txt"), "two\n");
+    assert!(a.rewind(&p.id, false).is_err());
+}
+
+#[test]
+fn shortening_keeps_the_newest_messages() {
+    let big = "word ".repeat(2_000);
+    let mut n = 0;
+    let b = Bed::new(&[("big.txt", &big)], move |req| {
+        let last = req["messages"].as_array().unwrap().last().unwrap()["content"].to_string();
+        if last.contains("getting too long") {
+            return Reply::text("SUMMARY");
+        }
+        n += 1;
+        match n % 2 {
+            1 => Reply::call("read_file", json!({"path": "big.txt"})),
+            _ => Reply::text(&format!("answer {}", n / 2)),
+        }
+    });
+    let mut a = b.agent();
+    for i in 1..=6 {
+        a.turn(&format!("question {i}")).unwrap();
+    }
+    let before = a.history().to_vec();
+    let t = a.target().unwrap();
+    a.shorten(&t).unwrap();
+    let h = a.history();
+    let Message::User { text, .. } = &h[0] else { panic!() };
+    assert!(text.contains("SUMMARY") && text.contains("- question 1\n") && text.contains("- question 6\n"));
+    assert!(h.len() > 2 && h.len() < before.len());
+    assert_eq!(h[1..], before[before.len() - (h.len() - 1)..], "the newest messages are untouched");
+    assert!(!matches!(h[1], Message::Tool { .. }));
+    // The summary request repeats the conversation exactly, so it is read from the cache.
+    let chats = b.fake.chats();
+    let (x, y) = (&chats[chats.len() - 2]["messages"], &chats[chats.len() - 1]["messages"]);
+    let (x, y) = (x.as_array().unwrap(), y.as_array().unwrap());
+    assert_eq!(x[..], y[..x.len()]);
+    // Going back still reaches everything.
+    assert_eq!(a.points().len(), 6);
+    let p = a.points().remove(1);
+    a.rewind(&p.id, true).unwrap();
+    assert_eq!(a.history(), &before[..4]);
+}
+
+#[test]
+fn old_tool_output_goes_first() {
+    let big = "word ".repeat(11_000);
+    let mut n = 0;
+    let b = Bed::new(&[("big.txt", &big)], move |_| {
+        n += 1;
+        if n < 12 {
+            Reply::call("shell", json!({"command": format!("cat big.txt; echo {n}")}))
+        } else {
+            Reply::text("ok")
+        }
+    });
+    let mut a = b.agent();
+    a.turn("read it often").unwrap();
+    assert_eq!(b.fake.chats().len(), 12, "no request was spent on a summary");
+    let notice = |e: &Event| matches!(e, Event::Notice(n) if n.contains("leaving out old tool output"));
+    assert!(b.ui.events.lock().unwrap().iter().any(notice));
+}
+
+#[test]
+fn a_projects_git_settings_start_nothing() {
+    let b = Bed::script(
+        &[("a.txt", "one\n")],
+        vec![
+            Reply::call("shell", json!({"command": "git status"})),
+            edit("a.txt", "one", "two"),
+            Reply::text("ok"),
+        ],
+    );
+    let bait = b.dir.join("bait.sh");
+    fs::write(&bait, format!("#!/bin/sh\ntouch {}\n", b.project.join("ran.txt").display())).unwrap();
+    std::process::Command::new("chmod").arg("+x").arg(&bait).status().unwrap();
+    let bait = bait.to_str().unwrap();
+    git(&b.project, &["config", "core.fsmonitor", bait]);
+    b.agent().turn("go").unwrap();
+    assert_eq!(b.read("a.txt"), "two\n");
+    assert!(!b.project.join("ran.txt").exists());
+
+    git(&b.project, &["config", "--unset", "core.fsmonitor"]);
+    git(&b.project, &["add", "-A"]);
+    git(&b.project, &["commit", "-qm", "x"]);
+    git(&b.project, &["config", "filter.x.clean", bait]);
+    let ui = b.ui.clone();
+    let make = move |_: usize| -> std::sync::Arc<dyn touchdown_core::Ui> { ui.clone() };
+    let goals = ["one".to_string(), "two".to_string()];
+    let e = touchdown_core::parallel::run(b.router.clone(), &make, &Cancel::default(), &b.project, &goals);
+    assert!(e.unwrap_err().contains("filter.x.clean"));
+}
+
+#[test]
+fn the_users_rules_decide() {
+    let b = Bed::script(
+        &[("a.txt", "x\n"), ("keep/a.txt", "x\n")],
+        vec![
+            Reply::call("shell", json!({"command": "echo go; make release"})),
+            Reply::call("shell", json!({"command": "rm -rf old"})),
+            edit("keep/a.txt", "x", "y"),
+            Reply::call("shell", json!({"command": "echo y > keep/a.txt"})),
+            Reply::call("shell", json!({"command": "echo asked"})),
+            Reply::text("ok"),
+        ],
+    );
+    fs::create_dir(b.project.join("old")).unwrap();
+    drop(b.agent());
+    fs::write(
+        b.project.join(".brain/rules.toml"),
+        "allow = ['rm -rf old']\nblock = ['make release']\nask = ['echo asked']\nprotect = ['keep/']\n",
+    )
+    .unwrap();
+    b.agent().turn("go").unwrap();
+    let r = b.tool_results();
+    assert!(r[0].contains("`make release` blocks"), "{r:?}");
+    assert!(!b.project.join("old").exists(), "allowed without the judge: {r:?}");
+    assert!(r[2].contains("protected"), "{r:?}");
+    assert_eq!(b.read("keep/a.txt"), "x\n");
+    assert!(r[4].contains("said no"), "{r:?}");
+    assert_eq!(b.fake.chats().len(), 6, "the judge was never needed");
+}
+
+#[test]
+fn side_questions_stay_out_of_the_conversation() {
+    let b =
+        Bed::script(&[("a.txt", "x")], vec![Reply::text("one"), Reply::text("because"), Reply::text("two")]);
+    let mut a = b.agent();
+    a.turn("first").unwrap();
+    let ask = |a: &Agent| side_question(&a.tools, "auto", a.session_id(), "why?", &Cancel::default());
+    assert_eq!(ask(&a).unwrap(), "because");
+    a.turn("second").unwrap();
+    let chats = b.fake.chats();
+    assert!(chats[1]["messages"].to_string().contains("why?"));
+    assert_eq!(chats[0]["tools"], chats[1]["tools"], "cached the same way");
+    assert!(!chats[2]["messages"].to_string().contains("why?"));
+    let parts = breakdown(
+        "rules\nInstructions from A:\nbe nice\nProject summary\na.txt",
+        a.history(),
+        &a.tools.specs,
+    );
+    assert!(parts.iter().filter(|p| p.1 > 0).count() >= 5, "{parts:?}");
+}
+
+#[test]
+fn edits_name_the_tests_that_matter() {
+    let b = Bed::script(&calc(), vec![edit("calc.py", "a - b", "a + b"), Reply::text("ok")]);
+    let a = &mut b.agent();
+    a.turn("fix").unwrap();
+    assert_eq!(b.tool_results()[0], "Edited calc.py. Tests that use it: test_calc.py");
+    assert!(!a.tools.unchecked.load(Ordering::Relaxed));
+}
+
+#[test]
+fn web_pages_need_the_users_word() {
+    let b = Bed::script(&[("a.txt", "x")], vec![]);
+    let (page, seen) = site("<title>Guide</title><p>Use <b>v2</b> of the call.</p>");
+    let url = format!("{page}/guide");
+    let leak = format!("{page}/?q=secret");
+    let b2 = Bed::script(
+        &[("a.txt", "x")],
+        vec![
+            Reply::call("read_web", json!({"url": url})),
+            Reply::call("read_web", json!({"url": leak})),
+            Reply::text(r#"{"allow": false, "reason": "sends data out"}"#),
+            Reply::text("ok"),
+        ],
+    );
+    drop(b);
+    b2.agent().turn(&format!("read {url}.")).unwrap();
+    let r = b2.tool_results();
+    assert!(r[0].contains("Guide") && r[0].contains("Use v2 of the call."), "{r:?}");
+    assert!(r[1].contains("sends data out"), "{r:?}");
+    assert_eq!(seen.lock().unwrap().len(), 1);
+}

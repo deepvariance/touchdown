@@ -1,0 +1,223 @@
+#!/usr/bin/env python3
+"""Compare coding agents fairly: same tasks, same model, same meter.
+
+Every agent talks to a small local server that forwards to TensorFactory and counts tokens, so cost is
+measured the same way for all of them and no agent sees the real key. Tests are put back before judging.
+
+    TENSORFACTORY_API_KEY=... python3 bench/compare.py --agents touchdown,opencode,claude --runs 3 --limit 1.00
+"""
+import argparse, concurrent.futures, http.client, http.server, json, os, pathlib, random, shutil, statistics
+import subprocess, sys, tempfile, threading, time
+
+HERE = pathlib.Path(__file__).resolve().parent
+HOST = "api.tensorfactory.ai"
+lock = threading.Lock()
+bills = {}
+
+
+def price(model, key):
+    c = http.client.HTTPSConnection(HOST, timeout=30)
+    c.request("GET", "/v1/models", headers={"Authorization": "Bearer " + key, "User-Agent": "touchdown-bench"})
+    for m in json.load(c.getresponse())["items"]:
+        if m["id"] == model:
+            p = m["price_per_million_tokens_usd"]
+            return p["input"], p["output"]
+    sys.exit(f"no model {model}")
+
+
+def meter(model, key, prices, limit):
+    class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.0"
+
+        def log_message(self, *a):
+            pass
+
+        def forward(self, body):
+            run, _, path = self.path.lstrip("/").partition("/")
+            chat = path.split("?")[0].endswith(("chat/completions", "/messages"))
+            with lock:
+                bill = bills.setdefault(run, {"calls": 0, "input": 0, "output": 0, "model_seconds": 0})
+                spent = sum(b["input"] * prices[0] + b["output"] * prices[1] for b in bills.values()) / 1e6
+            if chat and spent > limit:
+                self.send_response(402); self.end_headers()
+                self.wfile.write(b'{"error":{"type":"insufficient_credit","message":"benchmark limit reached"}}')
+                return
+            if chat:
+                b = json.loads(body)
+                b["model"] = model  # helpers such as title makers use the same model
+                if path.split("?")[0].endswith("completions") and b.get("stream"):
+                    b["stream_options"] = {"include_usage": True}
+                body = json.dumps(b).encode()
+            head = {"Authorization": "Bearer " + key, "Content-Type": "application/json", "User-Agent": "touchdown-bench"}
+            if self.headers.get("anthropic-version"):
+                head["anthropic-version"] = self.headers["anthropic-version"]
+            began = time.time()
+            c = http.client.HTTPSConnection(HOST, timeout=300)
+            c.request(self.command, "/" + path, body, head)
+            r = c.getresponse()
+            self.send_response(r.status)
+            for h in ("content-type", "retry-after"):
+                if r.getheader(h):
+                    self.send_header(h, r.getheader(h))
+            self.end_headers()
+            use = {}
+            keep = b""
+            while True:
+                line = r.readline()
+                if not line:
+                    break
+                keep = (keep + line)[-200000:]
+                try:
+                    self.wfile.write(line); self.wfile.flush()
+                except OSError:
+                    pass
+                for t in (line[5:] if line.startswith(b"data:") else b"",):
+                    use = self.usage(t, use)
+            use = use or self.usage(keep, {})
+            if chat:
+                with lock:
+                    bill["calls"] += 1
+                    bill["model_seconds"] = round(bill["model_seconds"] + time.time() - began, 1)
+                    bill["input"] += use.get("input", 0)
+                    bill["output"] += use.get("output", 0)
+
+        @staticmethod
+        def usage(text, use):
+            try:
+                v = json.loads(text)
+                u = v.get("usage") or (v.get("message") or {}).get("usage") or {}
+            except (ValueError, AttributeError):
+                return use
+            i = u.get("prompt_tokens", u.get("input_tokens", 0) or 0) or 0
+            i += (u.get("cache_read_input_tokens") or 0) + (u.get("cache_creation_input_tokens") or 0)
+            o = u.get("completion_tokens", u.get("output_tokens", 0) or 0) or 0
+            return {"input": max(i, use.get("input", 0)), "output": max(o, use.get("output", 0))} if i or o else use
+
+        def do_POST(self):
+            self.forward(self.rfile.read(int(self.headers.get("content-length", 0))))
+
+        def do_GET(self):
+            self.forward(None)
+
+    s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+    return s.server_address[1]
+
+
+def command(agent, binary, model, goal, url, home):
+    """Command and environment for one run, with settings of its own so the user's are not used or changed."""
+    env = {k: v for k, v in os.environ.items() if not any(s in k.upper() for s in ("KEY", "TOKEN", "SECRET", "CLAUDE", "ANTHROPIC", "OPENCODE"))}
+    env.update(XDG_CONFIG_HOME=str(home / "config"), XDG_DATA_HOME=str(home / "data"), XDG_STATE_HOME=str(home / "state"), PYTHONDONTWRITEBYTECODE="1")
+    if agent == "touchdown":
+        env.update(TOUCHDOWN_HOME=str(home / "td"), TENSORFACTORY_BASE_URL=url + "/v1", TENSORFACTORY_API_KEY="local-meter-only")
+        return [binary, "run", "-q", "-m", model, goal], env
+    if agent == "opencode":
+        conf = {"$schema": "https://opencode.ai/config.json", "autoupdate": False, "share": "disabled",
+                "provider": {"bench": {"npm": "@ai-sdk/openai-compatible", "options": {"baseURL": url + "/v1", "apiKey": "local-meter-only"},
+                                       "models": {"m": {"limit": {"context": 128000, "output": 16000}}}}},
+                "permission": {"edit": "allow", "bash": "allow", "external_directory": "deny"}}
+        env.update(OPENCODE_CONFIG_CONTENT=json.dumps(conf))
+        # Version 2 shares one background server between all runs; a private one keeps them apart.
+        version = subprocess.run([binary, "--version"], env=env, capture_output=True, text=True).stdout
+        extra = ["--standalone", "--auto"] if "v2." in version else []
+        return [binary, "run", *extra, "-m", "bench/m", goal], env
+    if agent == "claude":
+        env.update(ANTHROPIC_BASE_URL=url, ANTHROPIC_AUTH_TOKEN="local-meter-only", CLAUDE_CONFIG_DIR=str(home / "claude"),
+                   ANTHROPIC_MODEL=model, ANTHROPIC_SMALL_FAST_MODEL=model, ANTHROPIC_DEFAULT_HAIKU_MODEL=model,
+                   CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")
+        return [binary, "-p", goal, "--model", model, "--permission-mode", "acceptEdits", "--allowedTools", "Bash(python3:*)", "Bash(ls:*)", "Bash(cat:*)", "Bash(grep:*)"], env
+    if agent == "jcode":
+        # A short folder of its own: sockets have a small limit on the length of their path.
+        jhome, jrun = home / "j", home / "r"
+        jhome.mkdir(parents=True); jrun.mkdir()
+        (jhome / "config.toml").write_text(
+            f'[provider]\ndefault_provider = "bench"\ndefault_model = "{model}"\n\n[providers.bench]\ntype = "openai-compatible"\n'
+            f'base_url = "{url}/v1"\nauth = "none"\ndefault_model = "{model}"\n\n[[providers.bench.models]]\nid = "{model}"\ncontext_window = 128000\n')
+        env.update(HOME=str(home), JCODE_HOME=str(jhome), JCODE_RUNTIME_DIR=str(jrun), JCODE_NO_TELEMETRY="1", DO_NOT_TRACK="1")
+        return [binary, "--provider-profile", "bench", "-m", model, "--no-update", "run", goal], env
+    sys.exit(f"unknown agent {agent}")
+
+
+def judge(task, work):
+    source = task / "hidden" if (task / "hidden").is_dir() else task / "project"
+    for f in source.rglob("*test*.py"):
+        to = work / f.relative_to(source)
+        to.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(f, to)
+    where = ["-s", "tests", "-t", "."] if (work / "tests").is_dir() else []
+    r = subprocess.run([sys.executable, "-m", "unittest", "discover", "-q", *where], cwd=work, capture_output=True, timeout=120,
+                       env={"PATH": os.environ["PATH"], "PYTHONDONTWRITEBYTECODE": "1"})
+    return r.returncode == 0
+
+
+def main():
+    a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    a.add_argument("--agents", default="touchdown")
+    a.add_argument("--model", default="deepseek/deepseek-v4.1-flash-1214")
+    a.add_argument("--runs", type=int, default=1)
+    a.add_argument("--jobs", type=int, default=6)
+    a.add_argument("--limit", type=float, default=0.5, help="dollars")
+    a.add_argument("--tasks", default=str(HERE / "tasks"))
+    a.add_argument("--binary", default="touchdown", help="path of touchdown")
+    a.add_argument("--opencode", default=shutil.which("opencode"), help="path of opencode")
+    a.add_argument("--jcode", default=shutil.which("jcode"), help="path of jcode")
+    a.add_argument("--out", help="write every run to this .jsonl file")
+    o = a.parse_args()
+    key = os.environ["TENSORFACTORY_API_KEY"]
+    prices = price(o.model, key)
+    port = meter(o.model, key, prices, o.limit)
+    tasks = sorted(p for p in pathlib.Path(o.tasks).iterdir() if (p / "goal.txt").exists())
+    work = [(ag, t, n) for n in range(o.runs) for t in tasks for ag in o.agents.split(",")]
+    random.Random(1).shuffle(work)  # so a slow minute at the server does not hit one agent only
+
+    def one(job):
+        agent, task, n = job
+        run = f"{agent}-{task.name}-{n}"
+        with tempfile.TemporaryDirectory(prefix="td-compare-") as tmp:
+            tmp = pathlib.Path(tmp).resolve()
+            dir = tmp / task.name
+            shutil.copytree(task / "project", dir, ignore=shutil.ignore_patterns("__pycache__"))
+            subprocess.run("git init -q && git add -A && git -c user.name=b -c user.email=b@localhost commit -qm start", shell=True, cwd=dir, check=True)
+            binary = {"touchdown": o.binary, "jcode": o.jcode, "opencode": o.opencode}.get(agent) or shutil.which(agent)
+            cmd, env = command(agent, binary, o.model, (task / "goal.txt").read_text().strip(), f"http://127.0.0.1:{port}/{run}", tmp / "home")
+            (tmp / "home").mkdir(exist_ok=True)
+            env["PWD"] = str(dir)  # some agents trust this over the real folder and would edit this repository
+            start = time.time()
+            try:
+                p = subprocess.run(cmd, cwd=dir, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=300)
+                note = "" if p.returncode == 0 else f"exit {p.returncode}: {(p.stderr or p.stdout).strip()[-200:]}"
+            except subprocess.TimeoutExpired:
+                note = "over 300s"
+            secs = time.time() - start
+            ok = judge(task, dir)
+        b = bills.get(run, {"calls": 0, "input": 0, "output": 0, "model_seconds": 0})
+        r = dict(agent=agent, task=task.name, run=n, solved=ok, seconds=round(secs, 1), **b,
+                 cost=(b["input"] * prices[0] + b["output"] * prices[1]) / 1e6, note=note)
+        print(f"{'ok ' if ok else 'NO '} {agent:<10} {task.name:<24} {secs:6.1f}s  {b['calls']:>3} calls  ${r['cost']:.4f}  {note}", file=sys.stderr)
+        return r
+
+    state = lambda: [(f, f.read_bytes()) for t in tasks for f in sorted(t.rglob("*")) if f.is_file()]
+    before = state()
+    with concurrent.futures.ThreadPoolExecutor(o.jobs) as pool:
+        rows = list(pool.map(one, work))
+    if state() != before:
+        sys.exit("An agent changed the original tasks. These results are not valid; restore bench/tasks.")
+    # A run that ended because of this setup says nothing about the agent. The same task is then left out for all.
+    setup = ("benchmark limit reached", "unrecognized_model")
+    dropped = {(r["task"], r["run"]) for r in rows if r["note"] and any(s in r["note"] for s in setup)}
+    if dropped:
+        print(f"Left out for every agent, because one was stopped by the setup: {sorted(dropped)}", file=sys.stderr)
+        rows = [r for r in rows if (r["task"], r["run"]) not in dropped]
+    if o.out:
+        pathlib.Path(o.out).write_text("".join(json.dumps(r) + "\n" for r in rows))
+    print(f"\n{o.model}, {len(tasks)} tasks x {o.runs}\n{'':<12}{'solved':>8}{'time/solved':>13}{'median':>9}{'cost/solved':>13}{'calls':>7}{'input':>9}")
+    for ag in o.agents.split(","):
+        m = [r for r in rows if r["agent"] == ag]
+        s = sum(r["solved"] for r in m)
+        per = lambda k: sum(r[k] for r in m) / s if s else float("nan")
+        print(f"{ag:<12}{s:>5}/{len(m):<2}{per('seconds'):>12.1f}s{statistics.median(r['seconds'] for r in m):>8.1f}s{per('cost'):>12.5f}$"
+              f"{sum(r['calls'] for r in m) / len(m):>7.1f}{sum(r['input'] for r in m) / len(m):>9.0f}")
+
+
+if __name__ == "__main__":
+    main()

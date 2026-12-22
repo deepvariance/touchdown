@@ -1,0 +1,16 @@
+name = "word-count"
+version = "1.0.0"
+description = "Counts the words in a file"
+command = ["python3", "main.py"]
+
+[permissions]
+read_project = true
+
+[[tools]]
+name = "count"
+description = "Count the words in a project file"
+required = ["path"]
+
+[tools.parameters.path]
+type = "string"
+description = "Path in the project"
