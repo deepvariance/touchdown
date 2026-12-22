@@ -132,40 +132,51 @@ The agent can do the same in the middle of a task, such as making a web page wit
 
 Measured on 22 December 2026 on an Apple silicon Mac with 12 cores and 24 GB of memory. Every agent used the **same model** (`deepseek/deepseek-v4.1-flash-1214`), the **same 7 tasks** and the **same meter**, which counted tokens between the agent and the server.
 
-### Touchdown, OpenCode and Claude Code
+### Touchdown and ten other agents
 
-Three runs of each task, all agents in one session.
+Three runs of each task, mixed together in one session.
 
-| | Solved | Time per solved task | Median time | Cost per solved task | Model calls | Tokens read |
-|---|---|---|---|---|---|---|
-| **Touchdown** 0.1.0 | 21/21 | **15.6 s** | **13.4 s** | **$0.0028** | 4.0 | 12,200 |
-| OpenCode 2.6.7 | 21/21 | 16.9 s | 15.1 s | $0.0087 | 5.1 | 43,500 |
-| Claude Code 2.1.355 | 21/21 | 22.5 s | 21.0 s | $0.0148 | 5.5 | 73,000 |
-
-Touchdown and OpenCode are close in time: with this few runs, a difference of about 8% can be chance. The difference in cost is about three times. Touchdown also had the slowest single run of all, 56 s on one task.
-
-### Touchdown and jcode
-
-A separate, earlier session, three runs of each task. Compare only within a table.
-
-| | Solved | Time per solved task | Cost per solved task | Model calls | Tokens read |
+| | Solved | Time per solved task | Median time | Cost per solved task | Model calls |
 |---|---|---|---|---|---|
-| **Touchdown** 0.1.0 | 21/21 | **15.8 s** | **$0.0020** | 3.3 | 8,300 |
-| jcode 1.11.275-dev | 21/21 | 50.7 s | $0.0136 | 5.6 | 67,100 |
+| Pi 1.11.0 | 21/21 | **12.9 s** | 12.9 s | **$0.0021** | 3.9 |
+| **Touchdown** 0.1.0 | 21/21 | 13.6 s | **12.1 s** | $0.0024 | 3.8 |
+| OpenCode 2.6.7 | 21/21 | 16.4 s | 14.6 s | $0.0087 | 5.2 |
+| Goose 1.64.0 | 21/21 | 18.0 s | 17.4 s | $0.0059 | 6.0 |
+| Cline 3.0.77 | 21/21 | 19.1 s | 18.5 s | $0.0057 | 5.5 |
+| Claude Code 2.1.355 | 21/21 | 20.9 s | 20.6 s | $0.0138 | 5.1 |
+| Aider 0.86.2 | 20/21 | 21.0 s | 18.9 s | $0.0028 | 5.3 |
+| Open Interpreter 0.0.71 | 21/21 | 21.9 s | 20.4 s | $0.0157 | 6.5 |
+| Kilo Code 7.10.0 | 21/21 | 22.5 s | 22.0 s | $0.0176 | 5.3 |
+| Qwen Code 0.31.0 | 21/21 | 28.0 s | 27.5 s | $0.0147 | 7.1 |
+| Crush 1.1.0 | 20/21 | 33.4 s | 16.8 s | $0.0341 | 9.3 |
+
+Pi and Touchdown are too close to call: with this few runs, a difference of about 5% can be chance. Touchdown was faster than the other nine, and used less money than all of them except Pi. Crush's average includes one run that got stuck until the five-minute limit; its median is the better guide.
+
+### Memory per session
+
+Each session you add costs little. Measured on 22 December 2026 with a scripted model, median of three runs:
+
+| Workload | 1 session | 10 sessions | Each extra session |
+|---|---|---|---|
+| Without a window, five turns | 4.6 MiB | 5.3 MiB | 0.08 MiB |
+| Terminal, five turns | 4.0 MiB | 40.3 MiB | 4.0 MiB |
+| Fresh terminal | 3.1 MiB | 34.3 MiB | 3.5 MiB |
+
+Repeat it with `python3 bench/memory.py`. This is the physical footprint that macOS reports. Activity Monitor and `ps` can show more, because they also count memory shared between programs.
 
 ### The app itself
 
-| | Touchdown | jcode |
-|---|---|---|
-| First screen | 14 ms | 136 ms |
-| Memory while waiting | 7 MB | 31 MB, plus 39 MB for its background server |
-| Size of the program | 7 MB | 185 MB |
-
-A key press is on the screen after 0.11 ms (median; 0.19 ms at the 99th percentile). After a finished task Touchdown uses 16 MB. Mapping a project of 4,035 files takes 0.17 s the first time and 0.02 s after that.
+| | |
+|---|---|
+| First screen | 14 ms |
+| Ready to type | 3 ms |
+| Key press until visible | 0.11 ms (median; 0.19 ms at the 99th percentile) |
+| Size of the program | 7 MB |
+| Mapping a project of 4,035 files | 0.17 s the first time, 0.02 s after that |
 
 ### Read this before quoting the numbers
 
-- **The tasks are small, few, and written by us.** Every agent solved all of them, so they say nothing about who solves harder problems.
+- **The tasks are small, few, and written by us.** Nearly every run solved its task, so they say nothing about who solves harder problems.
 - **Claude Code is built for Claude models** and ran here with another one. With its own models it will behave differently.
 - **Every token counted at full price**, because the server reported none as cached. With caching, the others' longer instructions cost much less and the gap in cost shrinks.
 - The other agents do things that Touchdown does not, and part of their size and longer instructions pays for that.
@@ -173,7 +184,7 @@ A key press is on the screen after 0.11 ms (median; 0.19 ms at the 99th percenti
 A fair claim about real work needs hundreds of varied tasks. Please run it yourself and tell us what you find, above all when we lose:
 
 ```sh
-TENSORFACTORY_API_KEY=... python3 bench/compare.py --agents touchdown,opencode,claude,jcode --runs 3 --limit 2.00
+TENSORFACTORY_API_KEY=... python3 bench/compare.py --agents touchdown,pi,opencode,goose,cline,claude,aider,kilo,qwen,crush,interpreter --runs 3 --limit 5.00
 ```
 
 The method, all details and more measurements are in [docs/benchmark.md](docs/benchmark.md).

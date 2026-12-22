@@ -126,15 +126,56 @@ def command(agent, binary, model, goal, url, home):
                    ANTHROPIC_MODEL=model, ANTHROPIC_SMALL_FAST_MODEL=model, ANTHROPIC_DEFAULT_HAIKU_MODEL=model,
                    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")
         return [binary, "-p", goal, "--model", model, "--permission-mode", "acceptEdits", "--allowedTools", "Bash(python3:*)", "Bash(ls:*)", "Bash(cat:*)", "Bash(grep:*)"], env
-    if agent == "jcode":
-        # A short folder of its own: sockets have a small limit on the length of their path.
-        jhome, jrun = home / "j", home / "r"
-        jhome.mkdir(parents=True); jrun.mkdir()
-        (jhome / "config.toml").write_text(
-            f'[provider]\ndefault_provider = "bench"\ndefault_model = "{model}"\n\n[providers.bench]\ntype = "openai-compatible"\n'
-            f'base_url = "{url}/v1"\nauth = "none"\ndefault_model = "{model}"\n\n[[providers.bench.models]]\nid = "{model}"\ncontext_window = 128000\n')
-        env.update(HOME=str(home), JCODE_HOME=str(jhome), JCODE_RUNTIME_DIR=str(jrun), JCODE_NO_TELEMETRY="1", DO_NOT_TRACK="1")
-        return [binary, "--provider-profile", "bench", "-m", model, "--no-update", "run", goal], env
+    # The rest get a home folder of their own too, and no telemetry where that can be switched off.
+    home.mkdir(parents=True, exist_ok=True)
+    env.update(HOME=str(home), DO_NOT_TRACK="1", BROWSER="true")  # nothing may open a page in the browser
+    fake = "local-meter-only"
+    if agent == "kilo":
+        conf = {"autoupdate": False, "share": "disabled", "permission": {"edit": "allow", "bash": "allow", "external_directory": "deny"},
+                "provider": {"bench": {"npm": "@ai-sdk/openai-compatible", "options": {"baseURL": url + "/v1", "apiKey": fake},
+                                       "models": {"m": {"limit": {"context": 128000, "output": 16000}}}}}}
+        env.update(KILO_CONFIG_CONTENT=json.dumps(conf), KILO_TELEMETRY_LEVEL="off")
+        return [binary, "run", "--auto", "-m", "bench/m", goal], env
+    if agent == "crush":
+        conf = {"providers": {"bench": {"type": "openai-compat", "base_url": url + "/v1", "api_key": fake,
+                                        "models": [{"id": model, "name": "m", "context_window": 128000, "default_max_tokens": 16000}]}},
+                "models": {k: {"provider": "bench", "model": model} for k in ("large", "small")}, "options": {"disable_metrics": True}}
+        (home / "config/crush").mkdir(parents=True)
+        (home / "config/crush/crush.json").write_text(json.dumps(conf))
+        env.update(CRUSH_DISABLE_PROVIDER_AUTO_UPDATE="1", CRUSH_DISABLE_METRICS="1")
+        return [binary, "run", "-q", "-y", "-m", "bench/" + model, goal], env
+    if agent == "goose":
+        host, _, run = url.rpartition("/")
+        env.update(GOOSE_PROVIDER="openai", GOOSE_MODEL=model, OPENAI_HOST=host, OPENAI_BASE_PATH=run + "/v1/chat/completions", OPENAI_API_KEY=fake,
+                   GOOSE_MODE="auto", GOOSE_DISABLE_KEYRING="1", GOOSE_TELEMETRY_ENABLED="false", GOOSE_CONTEXT_LIMIT="128000")
+        return [binary, "run", "--no-session", "--with-builtin", "developer", "-t", goal], env
+    if agent == "qwen":
+        env.update(OPENAI_API_KEY=fake, OPENAI_BASE_URL=url + "/v1", OPENAI_MODEL=model)
+        return [binary, "--auth-type", "openai", "-y", "-m", model, goal], env
+    if agent == "pi":
+        conf = {"providers": {"bench": {"baseUrl": url + "/v1", "api": "openai-completions", "apiKey": fake,
+                                        "models": [{"id": model, "contextWindow": 128000, "maxTokens": 16000}]}}}
+        (home / "pi").mkdir()
+        (home / "pi/models.json").write_text(json.dumps(conf))
+        env.update(PI_CODING_AGENT_DIR=str(home / "pi"), PI_TELEMETRY="0", PI_SKIP_VERSION_CHECK="1")
+        return [binary, "--provider", "bench", "--model", model, "-p", goal], env
+    if agent == "cline":
+        data = ["--data-dir", str(home / "cline")]
+        env["CLINE_TRUST_WORKSPACE"] = "1"
+        subprocess.run([binary, "auth", "-p", "openai-compatible", "-k", fake, "-m", model, "-b", url + "/v1", *data], env=env, cwd=home, capture_output=True, timeout=60)
+        return [binary, *data, "-P", "openai-compatible", "-m", model, goal], env
+    if agent == "aider":
+        # It does not look for tests by itself, so it is told the command, as its users would.
+        env.update(OPENAI_API_BASE=url + "/v1", OPENAI_API_KEY=fake)
+        return [binary, "--model", "openai/" + model, "--yes-always", "--no-check-update", "--no-show-release-notes", "--no-browser", "--analytics-disable", "--no-show-model-warnings", "--no-gitignore",
+                "--auto-test", "--test-cmd", "python3 -m unittest -q", "--message", goal], env
+    if agent == "interpreter":
+        env.update(BENCH_API_KEY=fake)
+        # Its recommended way of working for this model refuses other addresses; "native" was the cheaper of the two that work.
+        (home / ".openinterpreter").mkdir()
+        (home / ".openinterpreter/config.toml").write_text(
+            f'model = "{model}"\nmodel_provider = "bench"\nharness = "native"\n\n[model_providers.bench]\nname = "DeepSeek"\nbase_url = "{url}/v1"\nenv_key = "BENCH_API_KEY"\nwire_api = "chat"\n')
+        return [binary, "exec", "--sandbox", "workspace-write", goal], env
     sys.exit(f"unknown agent {agent}")
 
 
@@ -160,7 +201,7 @@ def main():
     a.add_argument("--tasks", default=str(HERE / "tasks"))
     a.add_argument("--binary", default="touchdown", help="path of touchdown")
     a.add_argument("--opencode", default=shutil.which("opencode"), help="path of opencode")
-    a.add_argument("--jcode", default=shutil.which("jcode"), help="path of jcode")
+    a.add_argument("--bin", action="append", default=[], metavar="AGENT=PATH", help="where another agent is, if not on the PATH")
     a.add_argument("--out", help="write every run to this .jsonl file")
     o = a.parse_args()
     key = os.environ["TENSORFACTORY_API_KEY"]
@@ -178,7 +219,7 @@ def main():
             dir = tmp / task.name
             shutil.copytree(task / "project", dir, ignore=shutil.ignore_patterns("__pycache__"))
             subprocess.run("git init -q && git add -A && git -c user.name=b -c user.email=b@localhost commit -qm start", shell=True, cwd=dir, check=True)
-            binary = {"touchdown": o.binary, "jcode": o.jcode, "opencode": o.opencode}.get(agent) or shutil.which(agent)
+            binary = {"touchdown": o.binary, "opencode": o.opencode, **dict(b.split("=", 1) for b in o.bin)}.get(agent) or shutil.which(agent)
             cmd, env = command(agent, binary, o.model, (task / "goal.txt").read_text().strip(), f"http://127.0.0.1:{port}/{run}", tmp / "home")
             (tmp / "home").mkdir(exist_ok=True)
             env["PWD"] = str(dir)  # some agents trust this over the real folder and would edit this repository
@@ -202,14 +243,14 @@ def main():
         rows = list(pool.map(one, work))
     if state() != before:
         sys.exit("An agent changed the original tasks. These results are not valid; restore bench/tasks.")
+    if o.out:
+        pathlib.Path(o.out).write_text("".join(json.dumps(r) + "\n" for r in rows))
     # A run that ended because of this setup says nothing about the agent. The same task is then left out for all.
-    setup = ("benchmark limit reached", "unrecognized_model")
+    setup = ("benchmark limit reached", "unrecognized_model", "model is unavailable right now")
     dropped = {(r["task"], r["run"]) for r in rows if r["note"] and any(s in r["note"] for s in setup)}
     if dropped:
         print(f"Left out for every agent, because one was stopped by the setup: {sorted(dropped)}", file=sys.stderr)
         rows = [r for r in rows if (r["task"], r["run"]) not in dropped]
-    if o.out:
-        pathlib.Path(o.out).write_text("".join(json.dumps(r) + "\n" for r in rows))
     print(f"\n{o.model}, {len(tasks)} tasks x {o.runs}\n{'':<12}{'solved':>8}{'time/solved':>13}{'median':>9}{'cost/solved':>13}{'calls':>7}{'input':>9}")
     for ag in o.agents.split(","):
         m = [r for r in rows if r["agent"] == ag]
