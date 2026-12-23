@@ -2767,7 +2767,8 @@ mod tests {
         b.write(&format!("/skills add {}", dir.join("shop").display()));
         b.key(KeyCode::Enter);
         b.until(|a| a.picker.is_some());
-        let s = b.see();
+        // Where the lines break depends on the length of the folder's path.
+        let s = b.see().split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(
             s.contains("All 2") && s.contains("1 file · Make tea") && s.contains("only what you trust"),
             "{s}"
