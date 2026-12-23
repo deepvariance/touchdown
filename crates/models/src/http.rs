@@ -6,10 +6,14 @@ use std::sync::{Arc, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
 /// Shared stop button.
-#[derive(Clone, Default)]
-pub struct Cancel(Arc<AtomicBool>);
+#[derive(Clone, Debug, Default)]
+pub struct Cancel(Arc<AtomicBool>, Option<Arc<Cancel>>);
 
 impl Cancel {
+    /// A button for one part of the work. The big button stops that part too.
+    pub fn part(&self) -> Cancel {
+        Cancel(Default::default(), Some(Arc::new(self.clone())))
+    }
     pub fn stop(&self) {
         self.0.store(true, Ordering::SeqCst)
     }
@@ -17,7 +21,7 @@ impl Cancel {
         self.0.store(false, Ordering::SeqCst)
     }
     pub fn is_stopped(&self) -> bool {
-        self.0.load(Ordering::SeqCst)
+        self.0.load(Ordering::SeqCst) || self.1.as_ref().is_some_and(|c| c.is_stopped())
     }
     pub fn check(&self) -> Result<(), Error> {
         if self.is_stopped() { Err(Error::new(ErrorKind::Cancelled, "stopped")) } else { Ok(()) }

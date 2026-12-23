@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::sync::Mutex;
 use std::time::Instant;
-use touchdown_core::ui::Status;
+use touchdown_core::ui::{Member, Status};
 use touchdown_core::{Answer, Event, Outcome, Question, Ui};
 use touchdown_tui::plain::Plain;
 
@@ -20,6 +20,7 @@ struct State {
     text: String,
     last: String,
     running: HashMap<u64, (Instant, String, Option<String>)>,
+    crew: Vec<String>,
 }
 
 #[derive(Default)]
@@ -58,6 +59,15 @@ impl Ui for Json {
                 line(&json!({"type": "tool", "name": name, "title": title, "path": path, "ok": ok,
                              "summary": summary, "seconds": seconds(since)}));
             }
+            Event::Crew(all) => {
+                s.crew = all.iter().map(|m| m.name.clone()).collect();
+                let of =
+                    |m: &Member| json!({"type": "agent", "name": m.name, "state": "started", "task": m.task});
+                all.iter().for_each(|m| line(&of(m)));
+            }
+            Event::MemberEnd(i, ok, words) => line(
+                &json!({"type": "agent", "name": s.crew.get(i), "state": "ended", "ok": ok, "summary": words}),
+            ),
             Event::Notice(n) => line(&json!({"type": "notice", "text": n})),
             _ => {}
         }

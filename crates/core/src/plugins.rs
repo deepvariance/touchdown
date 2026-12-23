@@ -196,7 +196,8 @@ pub fn installed(home: &Home) -> Vec<Plugin> {
     v
 }
 
-fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
+/// Copies a folder without links, which could lead out of it.
+pub(crate) fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
     fs::create_dir_all(to)?;
     for e in fs::read_dir(from)?.flatten() {
         let kind = e.file_type()?;

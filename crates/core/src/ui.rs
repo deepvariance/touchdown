@@ -54,7 +54,29 @@ pub enum Event {
     Status(Status),
     /// A message typed while the agent was working has been read.
     Steered(String),
+    /// Helpers start, each in its own copy of the project.
+    Crew(Vec<Member>),
+    /// What one of them does, by its place in the crew.
+    Member(usize, Box<Event>),
+    /// One of them ended: whether it went well, and a few words about it.
+    MemberEnd(usize, bool, String),
+    /// The work of helpers changed this file of the project.
+    Changed(std::sync::Arc<Change>),
 }
+
+/// One helper, and how to reach it while it works.
+#[derive(Clone, Debug)]
+pub struct Member {
+    pub name: String,
+    pub task: String,
+    /// Its copy of the project.
+    pub root: std::path::PathBuf,
+    /// Messages for this helper alone.
+    pub inbox: Inbox,
+    pub cancel: touchdown_models::Cancel,
+}
+
+pub type Inbox = std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<String>>>;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Change {
@@ -80,6 +102,8 @@ pub struct Status {
     pub input: u64,
     pub cached: u64,
     pub output: u64,
+    /// The part of `spent` that this agent used for its model.
+    pub own: f64,
 }
 
 #[derive(Clone, Debug)]
@@ -89,6 +113,8 @@ pub struct Question {
     pub reason: String,
     /// Offer "yes, and don't ask again".
     pub can_always: bool,
+    /// The helper that asks, by its place in the crew.
+    pub from: Option<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

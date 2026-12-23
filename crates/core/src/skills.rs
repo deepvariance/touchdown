@@ -1,5 +1,8 @@
 //! Skills: folders with a `SKILL.md` that teach the agent a task. Same format as other agents.
 
+use crate::config::Home;
+use crate::plugins;
+use crate::trust::{Trust, project_extras};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -14,7 +17,7 @@ pub struct Skill {
 pub const PROJECT_FOLDERS: &[&str] = &[".touchdown/skills", ".agents/skills", ".claude/skills"];
 
 impl Skill {
-    fn read(folder: &Path) -> Option<Skill> {
+    pub(crate) fn read(folder: &Path) -> Option<Skill> {
         let text = fs::read_to_string(folder.join("SKILL.md")).ok()?;
         let (head, _) = split(&text);
         let mut name = folder.file_name()?.to_string_lossy().into_owned();
@@ -34,7 +37,12 @@ impl Skill {
                 in_description = false;
             }
         }
-        let ok = !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || "-_:.".contains(c));
+        // Some write their name in words: `name: My Skill`.
+        let name = name.split_whitespace().collect::<Vec<_>>().join("-");
+        let ok = !name.is_empty()
+            && !name.starts_with('.')
+            && name.len() <= 100
+            && name.chars().all(|c| c.is_alphanumeric() || "-_:.".contains(c));
         ok.then(|| Skill {
             name,
             description: crate::text::one_line(&description, 300),
@@ -59,8 +67,13 @@ fn split(text: &str) -> (&str, &str) {
 
 /// Skills inside `dir`, one folder each, by name.
 pub fn find(dir: &Path) -> Vec<Skill> {
-    let mut v: Vec<Skill> =
-        fs::read_dir(dir).into_iter().flatten().flatten().filter_map(|e| Skill::read(&e.path())).collect();
+    let mut v: Vec<Skill> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+        .filter_map(|e| Skill::read(&e.path()))
+        .collect();
     v.sort_by(|a, b| a.name.cmp(&b.name));
     v
 }
@@ -78,4 +91,26 @@ pub fn merge(lists: Vec<Vec<Skill>>) -> Vec<Skill> {
         }
     }
     out
+}
+
+/// The user's own skills, those of accepted plugins, and with `project` those of the project.
+pub fn all(home: &Home, root: &Path, project: bool) -> Vec<Skill> {
+    let mut lists = vec![find(&home.path("skills"))];
+    let plugins = plugins::installed(home);
+    lists.extend(plugins.iter().filter(|p| p.accepted).map(|p| find(&p.folder.join("skills"))));
+    if project {
+        lists.push(in_project(root));
+    }
+    merge(lists)
+}
+
+/// What there is now, `had` being what was in use. Skills that appeared in the project since the user
+/// accepted it stay off until they accept again; their names come second.
+pub fn now(home: &Home, root: &Path, had: &[Skill]) -> (Vec<Skill>, Vec<String>) {
+    let mine = in_project(root);
+    if mine.is_empty() || project_extras(root).is_none_or(|x| Trust(home).has(&x.name, &x.print)) {
+        return (all(home, root, true), vec![]);
+    }
+    let (on, off): (Vec<Skill>, Vec<Skill>) = mine.into_iter().partition(|s| had.contains(s));
+    (merge(vec![all(home, root, false), on]), off.into_iter().map(|s| s.name).collect())
 }

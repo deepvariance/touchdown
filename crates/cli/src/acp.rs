@@ -152,6 +152,11 @@ impl Ui for Editor {
                 self.thought(&n)
             }
             Event::Retry(why) => self.thought(&why),
+            Event::Crew(all) => {
+                let list: Vec<String> = all.iter().map(|m| format!("{}: {}", m.name, m.task)).collect();
+                self.thought(&format!("Agents at work:\n{}", list.join("\n")));
+            }
+            Event::MemberEnd(i, _, words) => self.thought(&format!("Agent {}: {words}", i + 1)),
             Event::Status(s) => {
                 let mut v =
                     json!({"sessionUpdate": "usage_update", "used": s.context_used, "size": s.context_size});
@@ -412,8 +417,8 @@ impl Server {
             command("undo", "Take back the last change", None),
             command("compact", "Shorten a long conversation", None),
         ];
-        let skills = o.tools.skills.iter();
-        list.extend(skills.map(|s| command(&s.name, &s.description, Some("what to use it on"))));
+        let skills = o.tools.skills();
+        list.extend(skills.iter().map(|s| command(&s.name, &s.description, Some("what to use it on"))));
         o.ui.update(json!({"sessionUpdate": "available_commands_update", "availableCommands": list}));
         for n in std::mem::take(&mut *o.ui.early.lock().unwrap()) {
             o.ui.thought(&n);
@@ -671,7 +676,7 @@ impl Open {
                 let r = a.target().and_then(|t| a.shorten(&t).map_err(|e| e.message));
                 return done(&self.ui, r.map(|_| "Older messages are now a short summary.".into()));
             }
-            Some(name) if self.tools.skills.iter().any(|s| s.name == name) => {
+            Some(name) if self.tools.skills().iter().any(|s| s.name == name) => {
                 words = format!("Use the skill `{name}`. {rest}");
             }
             _ => {}

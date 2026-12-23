@@ -2,7 +2,26 @@
 
 ## Skills
 
-A folder with a `SKILL.md`. Put it in `~/.config/touchdown/skills/` for yourself, or in `.touchdown/skills/` in a project. Skills in `.agents/skills/` and `.claude/skills/` work too.
+A skill teaches the agent how to do something. To add one, paste what you found on its website into the chat:
+
+```
+npx skills add owner/repo
+```
+
+Or give a link and say what it is: "add this skill: https://github.com/owner/repo/tree/main/skills/pdf". Touchdown shows you what is in it and asks once. You can use the skill straight away, in the same conversation.
+
+| | |
+|---|---|
+| `/skills` | list your skills |
+| `/skills add <link>` | add one. A GitHub link, `owner/repo`, an `npx skills add` line, or a folder such as `~/.claude/skills` |
+| `/skills remove <name>` | remove one |
+| `touchdown skills add <link>` | the same without opening the app |
+
+Touchdown only copies the skill's files. It never runs `npx` or anything else to install a skill, so a site whose install line runs its own program needs the GitHub link instead.
+
+### Write your own
+
+Ask the agent to write one, or make a folder with a `SKILL.md`. Put it in `~/.config/touchdown/skills/` for yourself, or in `.touchdown/skills/` for a project. `.agents/skills/` and `.claude/skills/` in a project work too. A new skill in your own folder is found by itself. For a new one in a project, type `/skills trust`.
 
 ```markdown
 ---
@@ -12,7 +31,7 @@ description: Write release notes from the git history
 Read `git log` since the last tag. Group changes by what users notice. …
 ```
 
-The agent loads a skill when it fits, or you call it: `/release-notes 1.4`.
+The agent loads a skill when it fits the task. You can also call it by name: `/release-notes 1.4`.
 
 ## Tool servers (MCP)
 

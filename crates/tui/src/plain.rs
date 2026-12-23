@@ -12,6 +12,8 @@ use touchdown_core::{Answer, Event, Question, Ui};
 pub struct Plain {
     quiet: bool,
     open: Mutex<bool>,
+    /// The names of the helpers.
+    crew: Mutex<Vec<String>>,
 }
 
 impl Plain {
@@ -53,6 +55,25 @@ impl Ui for Plain {
                     let size = room(p.shape(), c as usize, r as usize);
                     p.lines(size, 1.0, 0.0).iter().for_each(|l| self.log(&format!("  {l}")));
                 }
+            }
+            Event::Crew(all) => {
+                *self.crew.lock().unwrap() = all.into_iter().map(|m| m.name).collect();
+                let names = self.crew.lock().unwrap().join(", ");
+                self.log(&format!("{} {}", accent("•"), clean(&format!("Agents at work: {names}"))));
+            }
+            // Only what they did; several answers at once would be unreadable.
+            Event::Member(i, e) => {
+                if let Event::ToolEnd { title, ok, summary, .. } = *e {
+                    let mark = if ok { accent("•") } else { red("•") };
+                    let name = self.crew.lock().unwrap().get(i).cloned().unwrap_or_default();
+                    let what = clean(&format!("{name}: {title}"));
+                    self.log(&format!("  {mark} {what} {}", dim(&clean(&summary))));
+                }
+            }
+            Event::MemberEnd(i, ok, words) => {
+                let mark = if ok { accent("✓") } else { red("✗") };
+                let name = self.crew.lock().unwrap().get(i).cloned().unwrap_or_default();
+                self.log(&format!("  {mark} {}", clean(&format!("{name}: {words}"))));
             }
             Event::Notice(n) | Event::Retry(n) => self.log(&dim(&clean(&n))),
             _ => {}

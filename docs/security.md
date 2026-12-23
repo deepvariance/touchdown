@@ -16,6 +16,7 @@
 - Tool servers (MCP) and your own hooks run outside the sandbox. A project's hooks run inside it, and only after you accept them.
 - A command that your own `allow` rule covers runs without asking you.
 - A web page can contain text that tries to mislead the model. The model is told to treat pages as data, not as instructions, but it can still be fooled. Reading a page also tells its server that you asked for it.
+- A skill is text that tells the agent how to work, and it can bring programs that the agent may run in the sandbox. Touchdown asks before it adds one, but cannot judge whether it is a good one.
 - Undo does not cover folders such as `node_modules`, `dist` and `build`, or anything outside the project.
 - Secrets are recognised by known values and common shapes. An unusual one in a normal file can be missed.
 - Without a sandbox, the second model checks every command, but nothing contains it, and plugins do not run. This is so on Linux without `bubblewrap`, and on systems that block it: Ubuntu 24.04 does unless you allow it in AppArmor. `touchdown doctor` tells you.

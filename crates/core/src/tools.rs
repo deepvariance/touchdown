@@ -1,5 +1,6 @@
 //! The tools a model can call. The list is fixed for a whole session so it can be cached.
 
+use crate::agent::Lead;
 use crate::checkpoint::Checkpoints;
 use crate::config::Mode;
 use crate::diff::{DiffLine, counts, diff};
@@ -12,7 +13,7 @@ use crate::sandbox::{self, Limits};
 use crate::skills::Skill;
 use crate::text::{middle_cut, one_line};
 use crate::ui::{Answer, Change, Event, Question, Ui};
-use crate::{Result, mcp, plugins, prompt, shell};
+use crate::{Result, fetch, mcp, parallel, plugins, prompt, shell};
 use regex::RegexBuilder;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -36,8 +37,10 @@ pub struct Tools {
     pub redactor: Redactor,
     pub ui: Arc<dyn Ui>,
     pub cancel: Cancel,
-    pub mode: RwLock<Mode>,
-    pub skills: Vec<Skill>,
+    /// Shared with helpers.
+    pub mode: Arc<RwLock<Mode>>,
+    /// Can grow during a session.
+    skills: RwLock<Vec<Skill>>,
     pub servers: Vec<mcp::Server>,
     pub plugins: Vec<plugins::Plugin>,
     pub check: Option<String>,
@@ -51,6 +54,10 @@ pub struct Tools {
     pub self_checked: AtomicBool,
     pub refused: AtomicU32,
     pub hooks: Hooks,
+    /// In a helper: the user's own words to the agent that started it.
+    pub lead: Option<String>,
+    /// The model or preset of the agent, for its helpers.
+    pub choice: Mutex<String>,
     rules: Rules,
     protected: Protected,
     /// `protected` as places on disk, for the sandbox.
@@ -69,6 +76,17 @@ pub struct Done {
     pub images: Vec<Image>,
 }
 
+/// The helpers in a call of `start_agents`. Some models send lists as text.
+fn entries(a: &Value) -> Vec<Value> {
+    let v = &a["agents"];
+    let list = v.as_str().and_then(|s| serde_json::from_str(s).ok()).unwrap_or(v.clone());
+    list.as_array().cloned().unwrap_or_default()
+}
+
+fn names(a: &Value) -> Vec<String> {
+    entries(a).iter().map(|v| one_line(v["name"].as_str().unwrap_or("?"), 24)).collect()
+}
+
 /// What a tool returns: text for the model, and what the user sees.
 struct Out {
     text: String,
@@ -80,6 +98,11 @@ struct Out {
 
 fn out(text: impl Into<String>, summary: impl Into<String>) -> Result<Out> {
     Ok(Out { text: text.into(), summary: summary.into(), diff: vec![], images: vec![], change: None })
+}
+
+/// Text for people, which cannot break a build.
+pub fn is_prose(p: &Path) -> bool {
+    p.extension().is_some_and(|e| e == "md" || e == "txt")
 }
 
 fn hash(b: &[u8]) -> u64 {
@@ -105,9 +128,10 @@ fn truthy(a: &Value, k: &str) -> bool {
 pub fn specs(
     media: bool,
     search: bool,
+    crew: bool,
     servers: &[mcp::Server],
     plugins: &[plugins::Plugin],
-    skills: &[Skill],
+    helper: bool,
 ) -> Vec<ToolSpec> {
     let tool = |name: &str, description: &str, props: Value, required: &[&str]| ToolSpec {
         name: name.into(),
@@ -181,12 +205,30 @@ pub fn specs(
             &["query"],
         ));
     }
-    if !skills.is_empty() {
+    if crew {
         v.push(tool(
-            "skill",
-            "Load the instructions of a skill.",
-            json!({"name": s("Skill name"), "arguments": s("What to use it on")}),
-            &["name"],
+            "start_agents",
+            "Start 2 to 8 helper agents that work at the same time, each in its own copy of the project. Returns when all are done, with their work combined, checked and placed in the project folder, not committed. A helper sees nothing of this conversation, so say in each task what the user wants for that part, in the user's own words where possible, and which files it is about. Two to five sentences are enough: helpers read the project themselves and decide the details like you would. Add no requirements that the user did not ask for. Give paths from the project folder, never full paths. Give no two helpers the same file. Small things that all of them need, do yourself first.",
+            json!({"agents": {"type": "array", "description": "One entry for each helper", "items": {"type": "object",
+                "properties": {"name": s("One or two short words, such as login"), "task": s("The complete task")},
+                "required": ["name", "task"]}}}),
+            &["agents"],
+        ));
+    }
+    // Always there, because a skill can be added at any moment.
+    v.push(tool(
+        "skill",
+        "Load the instructions of a skill, by the names listed in your instructions or in a later note.",
+        json!({"name": s("Skill name"), "arguments": s("What to use it on")}),
+        &["name"],
+    ));
+    if !helper {
+        v.push(tool(
+            "add_skill",
+            "Add a skill for the user, who is asked first. It can be used at once. Use this whenever the user gives a link or an install line for a skill; never run `npx skills` in the shell. To make a new skill, write a folder with a SKILL.md (a head with name and description, then the instructions) and give that folder.",
+            json!({"source": s("GitHub link, owner/repo, `npx skills add` line, or folder"),
+                "names": {"type": "array", "items": {"type": "string"}, "description": "Only these skills, if there are several"}}),
+            &["source"],
         ));
     }
     if media {
@@ -225,7 +267,9 @@ pub struct Setup {
     pub redactor: Redactor,
     pub ui: Arc<dyn Ui>,
     pub cancel: Cancel,
-    pub mode: Mode,
+    pub mode: Arc<RwLock<Mode>>,
+    pub crew: bool,
+    pub lead: Option<String>,
     pub skills: Vec<Skill>,
     pub servers: Vec<mcp::Server>,
     pub plugins: Vec<plugins::Plugin>,
@@ -241,15 +285,24 @@ impl Tools {
         let protected = Protected::new(&s.root, &s.rules.protect)?;
         let locked = protected.list(&s.rules.protect, s.brain.map().paths());
         Ok(Tools {
-            specs: specs(s.media, s.router.search_service().is_some(), &s.servers, &s.plugins, &s.skills),
+            specs: specs(
+                s.media,
+                s.router.search_service().is_some(),
+                s.crew,
+                &s.servers,
+                &s.plugins,
+                s.lead.is_some(),
+            ),
             root: s.root,
             brain: Mutex::new(s.brain),
             router: s.router,
             redactor: s.redactor,
             ui: s.ui,
             cancel: s.cancel,
-            mode: RwLock::new(s.mode),
-            skills: s.skills,
+            mode: s.mode,
+            lead: s.lead,
+            choice: Default::default(),
+            skills: RwLock::new(s.skills),
             servers: s.servers,
             plugins: s.plugins,
             check: s.check,
@@ -418,7 +471,9 @@ impl Tools {
             "find_symbol" => format!("Find {}", s("name")),
             "remember" => format!("Remember {}", one_line(s("note"), 100)),
             "skill" => format!("Skill {}", s("name")),
+            "add_skill" => format!("Add skill {}", one_line(s("source"), 120)),
             "create_media" => format!("Create {} {}", s("kind"), s("path")),
+            "start_agents" => format!("Agents {}", names(a).join(", ")),
             "read_web" => format!("Open {}", one_line(s("url"), 200)),
             "search_web" => format!("Search the web for {}", one_line(s("query"), 120)),
             _ => match name.splitn(3, "__").collect::<Vec<_>>()[..] {
@@ -472,13 +527,15 @@ impl Tools {
             "skill" => {
                 let name = text_arg(a, "name")?;
                 let s = self
-                    .skills
-                    .iter()
+                    .skills()
+                    .into_iter()
                     .find(|s| s.name == name)
                     .ok_or_else(|| format!("no skill `{name}`"))?;
                 out(s.load(a["arguments"].as_str().unwrap_or(""))?, "loaded")
             }
+            "add_skill" => self.add_skill(a),
             "create_media" => self.media(id, a),
+            "start_agents" => self.start_agents(id, a),
             "read_web" => self.read_web(a),
             "search_web" => self.search_web(a),
             _ => self.external(name, a),
@@ -496,6 +553,7 @@ impl Tools {
             detail: self.redactor.clean(detail),
             reason: reason.into(),
             can_always: key.is_some(),
+            from: None,
         };
         match self.ui.ask(&q) {
             Answer::Yes => Ok(()),
@@ -508,6 +566,70 @@ impl Tools {
                 None => "The user said no. Do not try this another way.".into(),
             }),
         }
+    }
+
+    /// The skills that can be used now.
+    pub fn skills(&self) -> Vec<Skill> {
+        self.skills.read().unwrap().clone()
+    }
+
+    /// Looks for skills that were added or removed since. Returns those of the project that are off.
+    pub fn refresh_skills(&self) -> Vec<String> {
+        // A helper uses what the agent that started it had.
+        if self.lead.is_some() {
+            return vec![];
+        }
+        let (skills, off) = crate::skills::now(self.router.home(), &self.root, &self.skills());
+        *self.skills.write().unwrap() = skills;
+        off
+    }
+
+    fn add_skill(&self, a: &Value) -> Result<Out> {
+        if self.mode() == Mode::Plan {
+            return Err("Plan mode is on: nothing may be changed.".into());
+        }
+        let names: Vec<String> =
+            a["names"].as_array().into_iter().flatten().filter_map(|n| Some(n.as_str()?.into())).collect();
+        let home = self.router.home();
+        let mut source = text_arg(a, "source")?.to_string();
+        // A folder in the project, as the model names it.
+        let here = self.root.join(&source);
+        if here.join("SKILL.md").is_file() || source.starts_with('.') {
+            source = here.to_string_lossy().into_owned();
+        }
+        let found = fetch::fetch(home, &source, &names, &self.cancel)?;
+        if !found.exact {
+            let list: Vec<String> =
+                found.skills.iter().map(|k| format!("- {}: {}", k.name, k.description)).collect();
+            let text = format!(
+                "Nothing was added yet: there are {} skills. If the user already said which, call again with `names`. Otherwise show this list and ask.\n{}",
+                list.len(),
+                list.join("\n")
+            );
+            return out(middle_cut(&text, MAX_OUTPUT), format!("{} skills to choose from", list.len()));
+        }
+        let list: Vec<String> = found
+            .skills
+            .iter()
+            .map(|k| format!("{} ({}): {}", k.name, fetch::contents(k), k.description))
+            .collect();
+        let why =
+            format!("From {}. A skill tells the agent how to work, so add only what you trust.", found.from);
+        let many = found.skills.len() > 1;
+        self.ask(if many { "Add these skills?" } else { "Add this skill?" }, &list.join("\n"), &why, None)?;
+        let mut added = vec![];
+        for k in &found.skills {
+            added.push(fetch::install(home, k)?.name);
+        }
+        self.refresh_skills();
+        let names = added.join(", ");
+        out(
+            format!(
+                "Added: {names}. Ready now: load it with the skill tool if the user wants to use it. The user can also type /{}.",
+                added[0]
+            ),
+            format!("added {names}"),
+        )
     }
 
     fn mode(&self) -> Mode {
@@ -604,7 +726,7 @@ impl Tools {
                     None,
                 )?;
             }
-        } else if !inside && !self.skills.iter().any(|s| full.starts_with(&s.folder)) {
+        } else if !inside && !self.skills.read().unwrap().iter().any(|s| full.starts_with(&s.folder)) {
             if matches!(
                 safety::classify(&format!("cat {}", crate::text::quote(&full.to_string_lossy())), &self.root),
                 Verdict::Deny(_)
@@ -698,8 +820,7 @@ impl Tools {
         }
         fs::write(full, text).map_err(|e| format!("{}: {e}", full.display()))?;
         self.seen.lock().unwrap().insert(full.into(), hash(text.as_bytes()));
-        // Prose cannot break a build.
-        if !full.extension().is_some_and(|e| e == "md" || e == "txt") {
+        if !is_prose(full) {
             self.unchecked.store(true, Ordering::Relaxed);
         }
         Ok(())
@@ -1049,6 +1170,86 @@ impl Tools {
         let output = text.clone();
         self.ui.event(Event::ToolEnd { id, title, ok, summary, diff: vec![], output, change: None });
         Some((ok, text))
+    }
+
+    // ---- helpers ----------------------------------------------------------------------------
+
+    fn start_agents(&self, id: u64, a: &Value) -> Result<Out> {
+        let list = entries(a);
+        let word = |v: &Value, k: &str| v[k].as_str().unwrap_or("").trim().to_string();
+        let mut goals: Vec<parallel::Goal> = vec![];
+        for v in &list {
+            let task = word(v, "task");
+            if task.is_empty() {
+                return Err("every agent needs a `task`".into());
+            }
+            let name = one_line(&word(v, "name"), 24);
+            let name = if name.is_empty() { format!("part {}", goals.len() + 1) } else { name };
+            goals.push(parallel::Goal { name, task });
+        }
+        if !(2..=8).contains(&goals.len()) {
+            return Err("give 2 to 8 agents; do a single task yourself".into());
+        }
+        let about: Vec<String> =
+            goals.iter().map(|g| format!("{}: {}", g.name, one_line(&g.task, 160))).collect();
+        self.may_change(&format!("Start {} agents?", goals.len()), &about.join("\n"), "start agents")?;
+        let trust = crate::trust::Trust(self.router.home());
+        let lead = Lead {
+            mode: self.mode.clone(),
+            request: self.request.lock().unwrap().clone(),
+            rules: self.rules.clone(),
+            trusted: crate::trust::project_extras(&self.root).is_none_or(|x| trust.has(&x.name, &x.print)),
+            choice: self.choice.lock().unwrap().clone(),
+        };
+        let r = parallel::crew(parallel::Crew {
+            router: &self.router,
+            ui: &self.ui,
+            cancel: &self.cancel,
+            root: &self.root,
+            check: self.check.as_deref().unwrap_or(""),
+            goals: &goals,
+            lead,
+            id,
+            may_change: &|p| {
+                let full = self.root.join(p);
+                !self.protected.has(&full) && !is_secret_file(&full)
+            },
+        })?;
+        let mut text = String::new();
+        for (g, p) in goals.iter().zip(&r.pieces) {
+            text += &format!("## {}: {}\n{}\n\n", g.name, p.words().1, middle_cut(&p.said, 3000));
+        }
+        let good = r.pieces.iter().filter(|p| p.words().0).count();
+        let mut summary = format!("{good} of {} finished", goals.len());
+        text += &match (&r.placed, &r.branch) {
+            (true, _) => {
+                // The same files just passed the check, so it need not run again.
+                if r.check == Some(true) {
+                    self.unchecked.store(false, Ordering::Relaxed);
+                    self.self_checked.store(true, Ordering::Relaxed);
+                }
+                summary += ", combined";
+                let check = match r.check {
+                    Some(true) => {
+                        ", and the check passes on the result, so there is no need to run the tests again"
+                    }
+                    _ if r.old_failure => {
+                        // Not the agents' doing, and nobody asked to fix it.
+                        self.unchecked.store(false, Ordering::Relaxed);
+                        ". The check fails, but only as it did before they started. Leave that as it is unless the user asked to fix it, and tell the user"
+                    }
+                    _ => "",
+                };
+                format!("Their combined work is in the project folder, not committed{check}.")
+            }
+            (_, Some(b)) => {
+                summary += ", not combined";
+                format!("The combined work is NOT in the project folder: {}. It is on the branch {b}.", r.why)
+            }
+            _ => "Nothing was changed in the project folder.".into(),
+        };
+        text += " Tell the user briefly what each part does now and what is missing.";
+        out(text, summary)
     }
 
     // ---- web --------------------------------------------------------------------------------

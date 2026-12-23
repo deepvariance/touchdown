@@ -16,7 +16,7 @@ use touchdown_core::bench::{self, Runner};
 use touchdown_core::session::Session;
 use touchdown_core::trust::{Trust, project_extras};
 use touchdown_core::{
-    Agent, Config, Home, Mode, Options, Outcome, Router, Ui, config, parallel, plugins, skills,
+    Agent, Config, Home, Mode, Options, Outcome, Router, Ui, config, fetch, parallel, plugins, skills,
 };
 use touchdown_models::catalog::dollars;
 use touchdown_models::media::{MediaRequest, estimate, frame};
@@ -52,6 +52,8 @@ Media
 Extend
   touchdown plugin list | add <folder or git address> | accept <name> | remove <name>
   touchdown skills               list skills
+  touchdown skills add <link>    add one: a GitHub link, owner/repo, or a line with npx skills add
+  touchdown skills remove <name>
   touchdown mcp                  list tool servers
   touchdown trust | untrust      let this project's own tools, hooks and skills run
 
@@ -207,11 +209,17 @@ fn start(raw: Vec<String>) -> Res {
             ok()
         }
         "plugin" | "plugins" => plugin(&home, &a.words),
+        "skills" if a.words.first().is_some_and(|w| w == "add") => add_skills(&home, &a.words[1..]),
+        "skills" if a.words.first().is_some_and(|w| w == "remove") => {
+            fetch::remove(&home, a.words.get(1).ok_or("Which skill?")?)?;
+            println!("Removed.");
+            ok()
+        }
         "skills" => {
             let root = config::project_root(&dir).ok();
             let mine = skills::find(&home.path("skills"));
             println!("{}", bold("Yours"));
-            print_skills(&mine, "Put a folder with a SKILL.md in ~/.config/touchdown/skills.");
+            print_skills(&mine, "None yet. Add one: touchdown skills add <GitHub link>");
             if let Some(r) = root {
                 println!("\n{}", bold("This project"));
                 print_skills(&skills::in_project(&r), "None.");
@@ -600,6 +608,30 @@ fn media(router: &Router, kind: Kind, a: &Args) -> Res {
     std::fs::write(&path, &made.bytes).map_err(|e| format!("{}: {e}", path.display()))?;
     println!("{}", path.display());
     eprintln!("{}", dim(&format!("{} · {}", m.id, dollars(made.cost))));
+    ok()
+}
+
+fn add_skills(home: &Home, words: &[String]) -> Res {
+    if words.is_empty() {
+        return Err("Which skill? For example: touchdown skills add https://github.com/owner/repo".into());
+    }
+    let found = fetch::fetch(home, &words.join(" "), &[], &Cancel::default())?;
+    println!("From {}\n", clean(&found.from));
+    for k in &found.skills {
+        println!("  {} {}\n    {}", accent(&clean(&k.name)), dim(&fetch::contents(k)), clean(&k.description));
+    }
+    println!("\nA skill tells the agent how to work, so add only what you trust.");
+    let n = found.skills.len();
+    if !found.exact {
+        println!("{}", dim("For only some of them, put their names after the link."));
+    }
+    let ask = if n == 1 { "Add it?".to_string() } else { format!("Add all {n}?") };
+    if !words.iter().any(|w| w == "-y" || w == "--yes") && !setup::yes(&ask, false) {
+        return Err("Nothing was added.".into());
+    }
+    for k in &found.skills {
+        println!("Added {}.", clean(&fetch::install(home, k)?.name));
+    }
     ok()
 }
 

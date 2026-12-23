@@ -4,7 +4,7 @@ use serde_json::json;
 use std::fs;
 use std::sync::Arc;
 use touchdown_core::trust::{Trust, project_extras};
-use touchdown_core::{Answer, Outcome, parallel, plugins};
+use touchdown_core::{Answer, Event, Outcome, parallel, plugins};
 use touchdown_models::Cancel;
 use touchdown_models::fake::Answer as Reply;
 
@@ -312,4 +312,223 @@ fn a_projects_hooks_wait_for_trust_and_stay_in_the_sandbox() {
     if touchdown_core::sandbox::available() {
         assert!(b.project.join("ran.txt").exists());
     }
+}
+
+fn crew(names: &[&str]) -> Reply {
+    let task = |n: &&str| json!({"name": n, "task": format!("{n} job")});
+    let list: Vec<_> = names.iter().map(task).collect();
+    Reply::call("start_agents", json!({"agents": list}))
+}
+
+/// The main agent starts two helpers, and each makes one edit.
+fn crew_bed(files: &[(&str, &str)], edits: [(&'static str, &'static str, &'static str); 2]) -> Bed {
+    let mut started = false;
+    let b = Bed::new(files, move |req| {
+        let m = req["messages"].as_array().unwrap();
+        let text = last(req);
+        if m.last().unwrap()["role"] == "tool" {
+            return Reply::text("finished here");
+        }
+        for (i, name) in ["left", "right"].iter().enumerate() {
+            if text.contains(&format!("{name} job\\n\\n(You are one of 2")) {
+                let (p, old, new) = edits[i];
+                return Reply::call("edit_file", json!({"path": p, "old": old, "new": new}));
+            }
+        }
+        match std::mem::replace(&mut started, true) {
+            false => crew(&["left", "right"]),
+            true => Reply::text("ok"),
+        }
+    });
+    git(&b.project, &["add", "-A"]);
+    git(&b.project, &["commit", "-qm", "start"]);
+    b
+}
+
+#[test]
+fn an_agent_starts_helpers_and_their_work_arrives_like_its_own() {
+    let files = [("a.py", "a\n"), ("b.py", "b\n"), ("mine.txt", "x\n")];
+    let b = crew_bed(&files, [("a.py", "a", "A"), ("b.py", "b", "B")]);
+    // Work that is not committed is no obstacle; helpers see it, and it stays uncommitted.
+    fs::write(b.project.join("mine.txt"), "not committed\n").unwrap();
+    fs::write(b.project.join("new.py"), "new\n").unwrap();
+    let head = git(&b.project, &["rev-parse", "HEAD"]);
+    let check = "test -f new.py && grep -q 'not committed' mine.txt";
+    let mut a = b.agent_with(|o| o.check = Some(check.into()));
+    assert_eq!(a.turn("do both, with agents").unwrap(), Outcome::Passed);
+    assert_eq!((b.read("a.py"), b.read("b.py")), ("A\n".into(), "B\n".into()));
+    assert_eq!(b.read("mine.txt"), "not committed\n");
+    assert_eq!(git(&b.project, &["rev-parse", "HEAD"]), head, "nothing is committed for the user");
+    assert_eq!(git(&b.project, &["worktree", "list"]).lines().count(), 1);
+    assert!(!git(&b.project, &["branch"]).contains("touchdown/"));
+    assert!(a.changed.contains(&"a.py".to_string()) && a.changed.contains(&"b.py".to_string()));
+
+    let events = b.ui.events.lock().unwrap().clone();
+    let crew =
+        events.iter().find_map(|e| if let Event::Crew(m) = e { Some(m.clone()) } else { None }).unwrap();
+    assert_eq!(crew.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["left", "right"]);
+    assert!(events.iter().any(|e| matches!(e, Event::Member(1, m) if matches!(**m, Event::ToolEnd { .. }))));
+    assert_eq!(events.iter().filter(|e| matches!(e, Event::MemberEnd(_, true, _))).count(), 2);
+    let changed: Vec<_> = events
+        .iter()
+        .filter_map(|e| if let Event::Changed(c) = e { Some((c.old.clone(), c.new.clone())) } else { None })
+        .collect();
+    assert_eq!(changed, [(Some("a\n".into()), "A\n".into()), (Some("b\n".into()), "B\n".into())]);
+    // Helpers cannot start helpers, and the main agent can take everything back at once.
+    let tools = |c: &serde_json::Value| c["tools"].to_string().contains("start_agents");
+    let chats = b.chats();
+    assert!(
+        tools(&chats[0]) && chats.iter().filter(|c| last(c).contains("You are one of 2")).all(|c| !tools(c))
+    );
+    a.undo().unwrap();
+    assert_eq!((b.read("a.py"), b.read("b.py")), ("a\n".into(), "b\n".into()));
+}
+
+#[test]
+fn a_full_path_in_a_task_leads_to_the_helpers_own_copy() {
+    let b = Bed::new(&[("a.py", "a\n"), ("b.py", "b\n")], |req| {
+        let (m, text) = (req["messages"].as_array().unwrap(), last(req));
+        if m.last().unwrap()["role"] == "tool" {
+            return Reply::text("finished here");
+        }
+        if let Some(at) = text.find("MOVE ").filter(|_| text.contains("You are one of 2")) {
+            let path = text[at + 5..].split(" now").next().unwrap();
+            return Reply::call("write_file", json!({"path": path, "content": "changed\n"}));
+        }
+        let folder = text.split("ROOT").nth(1).unwrap();
+        let job = |f: &str| json!({"name": f, "task": format!("MOVE {folder}/{f}.txt now")});
+        Reply::call("start_agents", json!({"agents": [job("one"), job("two")]}))
+    });
+    git(&b.project, &["add", "-A"]);
+    git(&b.project, &["commit", "-qm", "start"]);
+    b.agent().turn(&format!("go ROOT{}ROOT", b.project.display())).unwrap();
+    assert!(b.ui.asked.lock().unwrap().is_empty(), "nothing outside its copy was touched");
+    assert_eq!((b.read("one.txt"), b.read("two.txt")), ("changed\n".into(), "changed\n".into()));
+}
+
+#[test]
+fn helpers_follow_the_rules_and_the_mode_of_the_agent_that_started_them() {
+    let files = [("a.py", "a\n"), ("keep/b.py", "b\n")];
+    let b = crew_bed(&files, [("a.py", "a", "A"), ("keep/b.py", "b", "B")]);
+    let a = b.agent();
+    let dir = a.tools.brain.lock().unwrap().dir().to_path_buf();
+    drop(a);
+    fs::write(dir.join("rules.toml"), "protect = [\"keep/\"]\n").unwrap();
+    b.agent().turn("do both").unwrap();
+    assert_eq!((b.read("a.py"), b.read("keep/b.py")), ("A\n".into(), "b\n".into()));
+
+    // Ask mode: the user says yes to the helpers and no to every edit.
+    let b = crew_bed(&files, [("a.py", "a", "A"), ("keep/b.py", "b", "B")]);
+    b.ui.answers.lock().unwrap().push(Answer::Yes);
+    b.agent_with(|o| o.mode = touchdown_core::Mode::Ask).turn("do both").unwrap();
+    assert_eq!((b.read("a.py"), b.read("keep/b.py")), ("a\n".into(), "b\n".into()));
+    let asked = b.ui.asked.lock().unwrap();
+    assert!(asked[0].title.contains("Start 2 agents") && asked[0].from.is_none());
+    assert!(asked[1..].iter().any(|q| q.title == "left: Edit a.py?" && q.from == Some(0)), "{asked:?}");
+}
+
+#[test]
+fn a_test_that_failed_before_is_not_held_against_new_work() {
+    let b = crew_bed(&[("a.py", "a\n"), ("b.py", "b\n")], [("a.py", "a", "A"), ("b.py", "b", "B")]);
+    let check = "echo 'FAILED test_old.py::test_old - broken'; exit 1";
+    let mut a = b.agent_with(|o| o.check = Some(check.into()));
+    assert_eq!(a.turn("do both").unwrap(), Outcome::Finished);
+    assert_eq!((b.read("a.py"), b.read("b.py")), ("A\n".into(), "B\n".into()));
+    assert!(b.tool_results()[0].contains("only as it did before"), "{:?}", b.tool_results());
+    assert_eq!(git(&b.project, &["worktree", "list"]).lines().count(), 1);
+
+    // Something that broke now is: the work stays out of the folder.
+    let b = crew_bed(&[("a.py", "a\n"), ("b.py", "b\n")], [("a.py", "a", "A"), ("b.py", "b", "B")]);
+    let check = "grep -q a a.py && exit 0; echo 'FAILED test_a.py::test_a - broken'; exit 1";
+    b.agent_with(|o| o.check = Some(check.into())).turn("do both").unwrap();
+    assert_eq!(b.read("a.py"), "a\n");
+    assert!(git(&b.project, &["branch"]).contains("touchdown/"));
+}
+
+#[test]
+fn work_that_no_longer_fits_is_kept_on_a_branch() {
+    let b = crew_bed(&[("a.py", "a\n"), ("b.py", "b\n")], [("a.py", "a", "A"), ("b.py", "b", "B")]);
+    // The user changes the same line while the helpers work.
+    let project = b.project.clone();
+    let mut a = b.agent();
+    let events = b.ui.clone();
+    let watch = std::thread::spawn(move || {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while std::time::Instant::now() < end {
+            if events.events.lock().unwrap().iter().any(|e| matches!(e, Event::Crew(_))) {
+                fs::write(project.join("a.py"), "mine\n").unwrap();
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_micros(200));
+        }
+    });
+    a.turn("do both").unwrap();
+    watch.join().unwrap();
+    assert_eq!((b.read("a.py"), b.read("b.py")), ("mine\n".into(), "b\n".into()), "all or nothing");
+    let branch = git(&b.project, &["branch", "--list", "touchdown/*"]);
+    assert_eq!(branch.lines().count(), 1, "{branch}");
+    assert_eq!(git(&b.project, &["show", &format!("{}:b.py", branch.trim())]), "B\n");
+}
+
+/// A project with skills, as people publish them.
+fn skill_shop() -> std::path::PathBuf {
+    let shop = std::env::temp_dir().join(format!("td-skills-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&shop);
+    for (at, name) in [("skills/pdf", "pdf"), (".claude/skills/pdf", "pdf"), ("skills/tea", "tea")] {
+        fs::create_dir_all(shop.join(at)).unwrap();
+        let text = format!("---\nname: {name}\ndescription: About {name}\n---\nHow to {name}");
+        fs::write(shop.join(at).join("SKILL.md"), text).unwrap();
+    }
+    fs::write(shop.join("skills/pdf/run.py"), "open('ran.txt','w')").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("/etc/hosts", shop.join("skills/pdf/link")).unwrap();
+    shop
+}
+
+#[test]
+fn the_agent_adds_a_skill_after_asking_and_uses_it_at_once() {
+    let shop = skill_shop();
+    let answers = vec![
+        Reply::call("add_skill", json!({"source": shop})),
+        Reply::call("add_skill", json!({"source": shop, "names": ["pdf"]})),
+        Reply::call("add_skill", json!({"source": shop, "names": ["pdf"]})),
+        Reply::call("skill", json!({"name": "pdf"})),
+        Reply::text("ok"),
+        Reply::text("ok"),
+    ];
+    let b = Bed::script(&[("a.txt", "x")], answers);
+    b.ui.answers.lock().unwrap().extend([Answer::Yes, Answer::No(None)]);
+    let mut a = b.agent();
+    a.turn("add the pdf skill").unwrap();
+    let r = b.tool_results();
+    assert!(r[0].contains("there are 2 skills") && r[0].contains("- tea: About tea"), "{r:?}");
+    assert!(r[1].contains("said no") && r[2].contains("Added: pdf") && r[3].contains("How to pdf"), "{r:?}");
+    let to = b.home.path("skills/pdf");
+    assert!(to.join("run.py").is_file() && !to.join("link").exists());
+    assert_eq!(fs::read_dir(b.home.path("skills")).unwrap().count(), 1, "nothing is left behind");
+
+    // One that the user put there by hand is announced with the next message, once.
+    fs::create_dir_all(b.home.path("skills/tea")).unwrap();
+    fs::write(b.home.path("skills/tea/SKILL.md"), "---\nname: tea\ndescription: By hand\n---\nx").unwrap();
+    a.turn("hi").unwrap();
+    let chats = b.fake.chats();
+    let last = chats.last().unwrap()["messages"].to_string();
+    assert_eq!(last.matches("- tea: By hand").count(), 1);
+}
+
+#[test]
+fn new_skills_of_a_project_stay_off_until_accepted() {
+    let skill = |n: &str| format!("---\nname: {n}\ndescription: d\n---\nx");
+    let b = Bed::script(&[(".claude/skills/one/SKILL.md", &skill("one"))], vec![]);
+    let x = project_extras(&b.project).unwrap();
+    Trust(&b.home).set(&x.name, Some(&x.print)).unwrap();
+    let a = b.agent();
+    let names = || a.tools.skills().into_iter().map(|s| s.name).collect::<Vec<_>>();
+    fs::create_dir_all(b.project.join(".claude/skills/two")).unwrap();
+    fs::write(b.project.join(".claude/skills/two/SKILL.md"), skill("two")).unwrap();
+    assert_eq!((a.tools.refresh_skills(), names()), (vec!["two".to_string()], vec!["one".to_string()]));
+    let x = project_extras(&b.project).unwrap();
+    Trust(&b.home).set(&x.name, Some(&x.print)).unwrap();
+    assert!(a.tools.refresh_skills().is_empty());
+    assert_eq!(names(), ["one", "two"]);
 }

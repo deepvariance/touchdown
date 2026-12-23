@@ -35,12 +35,16 @@ pub fn command(dir: &Path) -> Command {
 }
 
 pub fn run(dir: &Path, args: &[&str]) -> Result<String> {
-    let o = command(dir).args(args).output().map_err(|e| format!("git: {e}"))?;
+    Ok(String::from_utf8_lossy(&bytes(command(dir).args(args))?).trim().to_string())
+}
+
+/// The exact output, for file contents and patches.
+pub fn bytes(c: &mut Command) -> Result<Vec<u8>> {
+    let o = c.output().map_err(|e| format!("git: {e}"))?;
     let text = |b: &[u8]| String::from_utf8_lossy(b).trim().to_string();
-    if o.status.success() {
-        Ok(text(&o.stdout))
-    } else {
-        Err(format!("{}\n{}", text(&o.stderr), text(&o.stdout)).trim().to_string())
+    match o.status.success() {
+        true => Ok(o.stdout),
+        false => Err(format!("{}\n{}", text(&o.stderr), text(&o.stdout)).trim().to_string()),
     }
 }
 

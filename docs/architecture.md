@@ -33,7 +33,8 @@ The first part of every request stays the same from call to call, so providers t
 - **Undo is a separate git store** outside the project, so your history is never touched.
 - **Plugins are programs, not libraries.** One sandboxed process per call, JSON in and text out.
 - **Trust is bound to content.** Accepting a project's tools or a plugin stores a fingerprint; any change asks again.
-- **Parallel agents work in git worktrees.** Results are merged one by one and checked together before your folder changes.
+- **Several agents work in git worktrees.** The main agent starts them with a tool. Each tests its own part. The results are merged one by one and the full check runs on all of it before your folder changes.
+- **The instructions never change during a session.** News, such as a skill that was just added, goes into the next message, so that providers can keep reusing the start of the request.
 
 ## Limits we keep
 

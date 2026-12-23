@@ -1,6 +1,6 @@
 # Roadmap
 
-Version 0.1 has the full loop, `.brain`, all providers, media, going back, web pages and search, skills, tool servers, hooks, plugins, editors and parallel agents.
+Touchdown has the full loop, `.brain`, all providers, media, going back, web pages and search, skills, tool servers, hooks, plugins, editors and parallel agents.
 
 ## Next
 
@@ -14,7 +14,6 @@ Version 0.1 has the full loop, `.brain`, all providers, media, going back, web p
 - Windows
 - Browser sign-in (OAuth) for tool servers
 - Errors from language servers
-- Helper agents that the model starts itself
 - An extension for VS Code
 - Better pictures in terminals that can show real images
 

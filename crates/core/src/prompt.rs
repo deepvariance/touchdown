@@ -30,6 +30,7 @@ pub(crate) struct Parts<'a> {
     pub skills: &'a [Skill],
     pub sandbox: bool,
     pub media: bool,
+    pub crew: bool,
 }
 
 /// Built once per session and never changed, so providers can cache it.
@@ -38,6 +39,9 @@ pub(crate) fn system(p: &Parts) -> String {
     let mut s = String::from(work.trim_end()) + "\n";
     if p.media {
         s += "- You can make images, video clips, speech and music with create_media. Use it when the task needs them, and put the files where the project keeps such things.\n";
+    }
+    if p.crew {
+        s += "- Before you write anything, decide whether to split. When the request names two or more parts that can each be built without the others, such as several modules, pages, commands or sets of tests, call start_agents: the parts are then done at the same time, which saves the user minutes. Look at the project just long enough to write complete tasks. The same goes whenever the user asks for agents, subagents, a swarm or parallel work.\n- Do not split a single bug, a small change, a question, or steps that build on each other. Do those yourself.\n";
     }
     s += &format!("\nHow to answer\n- Be short{answer}");
     s += &format!(
@@ -70,6 +74,38 @@ pub(crate) fn system(p: &Parts) -> String {
         }
     }
     s + "\nProject summary\n" + p.brief
+}
+
+/// Comes before a note that Touchdown adds to the user's message, so that it can be told apart.
+pub const NOTE: &str = "\n\n(Note from Touchdown, not from the user: ";
+
+/// Models overlook a rule far up in the instructions, so the one about helpers stands next to the request.
+pub(crate) fn split_note(request: &str) -> String {
+    let low = request.to_lowercase();
+    let mut words = low.split(|c: char| !c.is_alphanumeric());
+    let asked = words.any(|w| {
+        matches!(w, "agents" | "subagent" | "subagents" | "swarm" | "swarms" | "parallel" | "helpers")
+    });
+    let text = match asked {
+        true => {
+            "if the user asks for several agents here, look at what you need and then call start_agents. Do not do the parts yourself."
+        }
+        // Short requests are hardly ever several jobs.
+        false if request.split_whitespace().count() < 12 => return String::new(),
+        false => {
+            "if this names two or more parts that can be built without each other, call start_agents before writing any of them. If it is one job, or steps that build on each other, do it yourself."
+        }
+    };
+    format!("{NOTE}{text})")
+}
+
+/// The instructions stay as they are, so that providers can keep them; news comes with a message.
+pub(crate) fn skill_note(new: &[Skill]) -> String {
+    let list: Vec<String> = new.iter().map(|k| format!("\n- {}: {}", k.name, k.description)).collect();
+    format!(
+        "{NOTE}these skills are available now. When one fits, load it with the skill tool.{})",
+        list.concat()
+    )
 }
 
 pub(crate) const SUMMARISE: &str = "\

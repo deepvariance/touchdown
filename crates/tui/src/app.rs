@@ -1,9 +1,9 @@
-use crate::goal::{Files, Goal, passed, tail};
+use crate::goal::{self, Files, Goal, passed, tail};
 use crate::input::Input;
 use crate::logo;
 use crate::markdown::Markdown;
 use crate::picture::{self, Picture};
-use crate::screen::Screen;
+use crate::screen::{Page, Screen};
 use crate::style::*;
 use crate::worker::{self, Job, Msg, Ready};
 use crossterm::event::{
@@ -16,9 +16,12 @@ use touchdown_core::agent::{breakdown, side_question};
 use touchdown_core::config::Presets;
 use touchdown_core::connect::{self, Connected, Field, Login};
 use touchdown_core::diff::{Change, DiffLine};
+use touchdown_core::fetch::{self, Found};
 use touchdown_core::ideas::{Act, Idea, ago};
 use touchdown_core::session::Session;
-use touchdown_core::ui::Status;
+use touchdown_core::skills::Skill;
+use touchdown_core::tools::is_prose;
+use touchdown_core::ui::{Member, Status};
 use touchdown_core::{Answer, Config, Event, Mode, Options, Outcome, Question, Router};
 use touchdown_core::{config, git};
 use touchdown_models::catalog::dollars;
@@ -33,12 +36,12 @@ const COMMANDS: &[(&str, &str)] = &[
     ("/btw", "ask something on the side: /btw why this file?"),
     ("/clear", "start a new conversation"),
     ("/resume", "open an earlier conversation"),
-    ("/parallel", "several agents at once: /parallel one task | another task"),
+    ("/parallel", "several agents at once: /parallel tests for login and for search"),
     ("/mode", "auto, ask or plan (shift+tab)"),
     ("/cost", "tokens and money used"),
     ("/context", "what fills the model's memory"),
     ("/compact", "shorten a long conversation"),
-    ("/skills", "list skills"),
+    ("/skills", "list skills, or add one: /skills add <GitHub link>"),
     ("/brain", "what is remembered about this project"),
     ("/help", "keys and commands"),
     ("/quit", "leave"),
@@ -94,6 +97,8 @@ enum Pick {
     Point,
     /// What goes back with that message: its id and text.
     Back(String, String),
+    /// Skills to add.
+    Skill(Found),
 }
 
 struct Picker {
@@ -107,13 +112,14 @@ struct Picker {
 impl Picker {
     fn shown(&self) -> Vec<&(String, String)> {
         let words: Vec<String> = self.filter.to_lowercase().split_whitespace().map(String::from).collect();
-        self.all
-            .iter()
-            .filter(|(v, l)| {
-                let t = format!("{v} {l}").to_lowercase();
-                words.iter().all(|w| t.contains(w))
-            })
-            .collect()
+        let has = |t: &str| {
+            let t = t.to_lowercase();
+            words.iter().all(|w| t.contains(w))
+        };
+        let mut v: Vec<_> = self.all.iter().filter(|(v, l)| has(&format!("{v} {l}"))).collect();
+        // A match in the name comes before one in the description.
+        v.sort_by_key(|(name, _)| !has(name));
+        v
     }
 }
 
@@ -127,22 +133,13 @@ struct Form {
     wrong: String,
 }
 
-pub struct App<W: Write> {
-    screen: Screen<W>,
-    router: Arc<Router>,
-    tx: mpsc::Sender<Msg>,
-    jobs: Option<mpsc::Sender<Job>>,
-    options: Option<Options>,
-    /// The start screen; it stays at the top of the conversation.
-    opening: Opening,
-    cancel: Cancel,
-    ready: Option<Ready>,
+/// One conversation: the user's own, or that of a helper.
+struct View {
+    /// The folder it works in.
+    root: std::path::PathBuf,
+    /// The rest of the screen, while another conversation is shown.
+    page: Page,
     status: Status,
-    mode: Mode,
-    input: Input,
-    /// Sent before the agent was ready.
-    waiting: Vec<String>,
-    queued: Vec<String>,
     busy: Option<Instant>,
     activity: String,
     running: Vec<Running>,
@@ -151,9 +148,6 @@ pub struct App<W: Write> {
     text: String,
     markdown: Markdown,
     first_text: bool,
-    asking: Vec<Asking>,
-    picker: Option<Picker>,
-    form: Option<Form>,
     /// What to do next, and which one Enter would choose.
     ideas: Vec<Idea>,
     chosen: Option<usize>,
@@ -163,8 +157,71 @@ pub struct App<W: Write> {
     playing: bool,
     /// Files read one after the other share a line.
     reads: Vec<String>,
-    /// Rows of the panel that open a file.
-    spots: Vec<(usize, String)>,
+    queued: Vec<String>,
+}
+
+impl Default for View {
+    fn default() -> Self {
+        View {
+            root: Default::default(),
+            page: Page::default(),
+            status: Default::default(),
+            busy: Default::default(),
+            activity: Default::default(),
+            running: Default::default(),
+            revealing: Default::default(),
+            text: Default::default(),
+            markdown: Default::default(),
+            first_text: true,
+            ideas: Default::default(),
+            chosen: Default::default(),
+            goal: Default::default(),
+            files: Default::default(),
+            playing: Default::default(),
+            reads: Default::default(),
+            queued: Default::default(),
+        }
+    }
+}
+
+/// A helper and its conversation.
+struct Tab {
+    who: Member,
+    view: View,
+    /// When it began. At most four work at once, so some wait.
+    since: Option<Instant>,
+    /// Whether it went well, how it ended, and how long it took.
+    end: Option<(bool, String, u64)>,
+    /// What it did last.
+    step: String,
+}
+
+pub struct App<W: Write> {
+    screen: Screen<W>,
+    /// The conversation on the screen.
+    v: View,
+    crew: Vec<Tab>,
+    /// 0 is the user's own conversation, 1 the first helper. The one shown has swapped places with `v`.
+    now: usize,
+    /// Where each tab is, for clicks: first and last column.
+    tabs: Vec<(usize, usize)>,
+    router: Arc<Router>,
+    tx: mpsc::Sender<Msg>,
+    jobs: Option<mpsc::Sender<Job>>,
+    options: Option<Options>,
+    /// The start screen; it stays at the top of the conversation.
+    opening: Opening,
+    cancel: Cancel,
+    ready: Option<Ready>,
+    mode: Mode,
+    input: Input,
+    /// Sent before the agent was ready.
+    waiting: Vec<String>,
+    asking: Vec<Asking>,
+    picker: Option<Picker>,
+    form: Option<Form>,
+    /// Rows of the panel that open a file, and the tab it belongs to.
+    spots: Vec<(usize, String, usize)>,
     suggest: usize,
     frame: usize,
     leaving: Option<Instant>,
@@ -188,6 +245,10 @@ impl<W: Write> App<W> {
         let mode = options.mode;
         App {
             screen: Screen::new(out, size),
+            v: View::default(),
+            crew: vec![],
+            now: 0,
+            tabs: vec![],
             router,
             tx,
             jobs: None,
@@ -195,27 +256,12 @@ impl<W: Write> App<W> {
             opening: Opening::default(),
             cancel: Cancel::default(),
             ready: None,
-            status: Status::default(),
             mode,
             input: Input::default(),
             waiting: vec![],
-            queued: vec![],
-            busy: None,
-            activity: String::new(),
-            running: vec![],
-            revealing: None,
-            text: String::new(),
-            markdown: Markdown::default(),
-            first_text: true,
             asking: vec![],
             picker: None,
             form: None,
-            ideas: vec![],
-            chosen: None,
-            goal: Goal::default(),
-            files: Files::default(),
-            playing: false,
-            reads: vec![],
             spots: vec![],
             suggest: 0,
             frame: 0,
@@ -238,6 +284,7 @@ impl<W: Write> App<W> {
             _ => place,
         };
         let root = config::project_root(&o.dir).unwrap_or(o.dir.clone());
+        self.v.root = root.clone();
         self.opening = Opening { place, branch: git::branch(&root), root, short: first.is_some() };
         self.draw();
         self.jobs = Some(worker::spawn(self.router.clone(), o, self.cancel.clone(), self.tx.clone()));
@@ -247,18 +294,215 @@ impl<W: Write> App<W> {
         }
     }
 
+    // ---- tabs -------------------------------------------------------------------------------
+
+    /// Trades the conversation on the screen for the one kept in that tab.
+    fn trade(&mut self, tab: usize) {
+        let kept = &mut self.crew[tab].view;
+        std::mem::swap(&mut self.v, kept);
+        self.screen.swap(&mut self.v.page);
+        std::mem::swap(&mut self.v.page, &mut kept.page);
+    }
+
+    /// Makes a conversation the current one: 0 is the user's own.
+    fn go(&mut self, to: usize) {
+        if to == self.now || to > self.crew.len() {
+            return;
+        }
+        if self.now > 0 {
+            self.trade(self.now - 1);
+        }
+        if to > 0 {
+            self.trade(to - 1);
+        }
+        self.now = to;
+    }
+
+    /// Does something in another conversation without showing it.
+    fn within(&mut self, tab: usize, f: impl FnOnce(&mut Self)) {
+        let shown = self.now;
+        self.go(tab);
+        f(self);
+        self.go(shown);
+    }
+
+    fn view(&self, tab: usize) -> &View {
+        match tab {
+            _ if tab == self.now => &self.v,
+            0 => &self.crew[self.now - 1].view,
+            _ => &self.crew[tab - 1].view,
+        }
+    }
+
+    /// The helpers work now, or their work is being combined.
+    fn crew_works(&self) -> bool {
+        !self.crew.is_empty() && self.view(0).running.iter().any(|r| r.name == "start_agents")
+    }
+
+    fn finished(&self) -> usize {
+        self.crew.iter().filter(|t| t.end.is_some()).count()
+    }
+
+    fn drop_crew(&mut self) {
+        self.go(0);
+        self.crew.clear();
+        self.tabs.clear();
+    }
+
+    fn mark(&self, i: usize) -> String {
+        let t = &self.crew[i];
+        match &t.end {
+            _ if self.asking.iter().any(|a| a.q.from == Some(i)) => yellow("?"),
+            Some((true, ..)) => green("✓"),
+            Some(_) => red("✗"),
+            None if t.since.is_none() => dim("·"),
+            None => accent("●"),
+        }
+    }
+
+    fn bar(&mut self) -> Vec<String> {
+        self.tabs.clear();
+        if self.crew.is_empty() {
+            return vec![];
+        }
+        let cols = self.screen.full - 4;
+        let own = if self.view(0).busy.is_none() { format!(" {}", green("✓")) } else { String::new() };
+        let names = |long: bool| -> Vec<(String, String)> {
+            let mut v = vec![("Main".to_string(), own.clone())];
+            v.extend(self.crew.iter().enumerate().map(|(i, t)| {
+                let name =
+                    if long { format!("{} {}", i + 1, clean(&t.who.name)) } else { format!("{}", i + 1) };
+                (name, format!(" {}", self.mark(i)))
+            }));
+            v
+        };
+        let size = |v: &[(String, String)]| v.iter().map(|(n, m)| width(n) + width(m) + 3).sum::<usize>();
+        let mut all = names(true);
+        if size(&all) > cols {
+            all = names(false);
+        }
+        let (mut line, mut at) = (String::new(), 2);
+        for (i, (n, m)) in all.iter().enumerate() {
+            let label = format!(" {}{m} ", if i == self.now { selected(n) } else { dim(n) });
+            let w = width(&label);
+            let shown = if i == self.now { band(Band::Chosen, &label, w) } else { None };
+            line += &shown.unwrap_or(label);
+            line.push(' ');
+            self.tabs.push((at, at + w));
+            at += w + 1;
+        }
+        let help = if at + 14 <= cols { dim("← → switches") } else { String::new() };
+        let line = format!("  {}", ends(&line, &help, cols));
+        match self.screen.rows >= 16 {
+            true => vec![line, format!("  {}", dim(&"─".repeat(cols)))],
+            false => vec![line],
+        }
+    }
+
+    /// `48s · $0.004`
+    fn bill_of(&self, i: usize) -> String {
+        let t = &self.crew[i];
+        let secs = t.end.as_ref().map(|e| e.2).or(t.since.map(|s| s.elapsed().as_secs()));
+        let s = &self.view(i + 1).status;
+        let own = if s.own > 0.0 && !s.plan { format!(" · {}", round(s.own)) } else { String::new() };
+        secs.map_or("waits".into(), |s| time(s) + &own)
+    }
+
+    /// Every helper with what it does now, for the main conversation.
+    fn overview(&self, cols: usize) -> Vec<String> {
+        let mut out = vec![];
+        let tall = self.crew.len() <= 4 && self.screen.rows >= 24;
+        let wide = self.crew.iter().map(|t| width(&clean(&t.who.name))).max().unwrap_or(0);
+        for (i, t) in self.crew.iter().enumerate() {
+            let step = match &t.end {
+                Some((_, words, _)) => clean(words),
+                None => t.step.clone(),
+            };
+            let name = clean(&t.who.name);
+            // The states stand in one column.
+            let gap = if tall { 0 } else { wide.saturating_sub(width(&name)) };
+            let name = format!("{}  {}{}", accent(&(i + 1).to_string()), bold(&name), " ".repeat(gap));
+            let step = format!("{} {}", self.mark(i), dim(&step));
+            let bill = dim(&self.bill_of(i));
+            if tall {
+                out.push(format!("  {}", ends(&name, &bill, cols)));
+                out.push(format!("     {}", fit(&step, cols.saturating_sub(3))));
+                out.push(String::new());
+            } else {
+                out.push(format!("  {}", ends(&format!("{name}  {step}"), &bill, cols)));
+            }
+        }
+        out
+    }
+
+    fn begin_crew(&mut self, members: Vec<Member>) {
+        self.drop_crew();
+        self.v.playing = true;
+        for who in members {
+            let view = View { root: who.root.clone(), activity: "Waiting".into(), ..View::default() };
+            self.crew.push(Tab { who, view, since: None, end: None, step: "waits".into() });
+        }
+        for i in 1..=self.crew.len() {
+            let task = self.crew[i - 1].who.task.clone();
+            self.within(i, |a| a.show_user(&task));
+        }
+    }
+
+    fn member(&mut self, i: usize, e: Event) {
+        let Some(t) = self.crew.get_mut(i) else { return };
+        let first = t.since.is_none();
+        t.since.get_or_insert_with(Instant::now);
+        match &e {
+            Event::ToolStart { title, .. } => {
+                t.step = clean(title).replace(&format!("{}/", t.who.root.display()), "")
+            }
+            Event::Thinking => t.step = "Thinking".into(),
+            Event::Text(_) => t.step = "Writing".into(),
+            _ => {}
+        }
+        self.within(i + 1, |a| {
+            if first {
+                a.v.busy = Some(Instant::now());
+            }
+            a.agent(e)
+        });
+    }
+
+    fn end_member(&mut self, i: usize, ok: bool, words: String) {
+        let Some(t) = self.crew.get_mut(i) else { return };
+        let secs = t.since.map_or(0, |s| s.elapsed().as_secs());
+        let again = t.end.is_some();
+        let secs = t.end.as_ref().map_or(secs, |e| e.2);
+        t.end = Some((ok, words.clone(), secs));
+        let bill = self.bill_of(i);
+        self.within(i + 1, |a| {
+            a.end_work();
+            a.v.queued.clear();
+            let words = capital(&clean(&words));
+            let words = if ok { green(&words) } else { yellow(&words) };
+            if again {
+                return a.say(&words);
+            }
+            a.screen.gap();
+            a.screen
+                .add(move |cols, _| vec![format!("  {}", ends(&words, &dim(&bill), cols.saturating_sub(4)))]);
+            a.screen.gap();
+        });
+    }
+
     pub fn is_moving(&self) -> bool {
-        self.busy.is_some()
+        self.view(0).busy.is_some()
+            || self.v.busy.is_some()
             || self.ready.is_none()
             || self.leaving.is_some()
             || self.back.is_some()
-            || self.revealing.is_some()
+            || self.v.revealing.is_some()
             || self.copied.is_some()
     }
 
     /// How long to wait for news before moving what moves. An idle app sleeps.
     pub fn pace(&self) -> Duration {
-        let drawing = self.revealing.is_some() || self.running.iter().any(|r| r.making.is_some());
+        let drawing = self.v.revealing.is_some() || self.v.running.iter().any(|r| r.making.is_some());
         Duration::from_millis(if drawing {
             60
         } else if self.is_moving() {
@@ -279,21 +523,22 @@ impl<W: Write> App<W> {
         if self.copied.is_some_and(|t| t.elapsed() > Duration::from_secs(2)) {
             self.copied = None;
         }
-        if self.revealing.as_ref().is_some_and(|(_, t)| t.elapsed() >= picture::REVEAL) {
+        if self.v.revealing.as_ref().is_some_and(|(_, t)| t.elapsed() >= picture::REVEAL) {
             self.settle();
         }
     }
 
     pub fn leave(&mut self) {
         self.cancel.stop();
-        if self.revealing.is_some() {
+        self.go(0);
+        if self.v.revealing.is_some() {
             self.settle();
         }
         self.flush_text();
-        let last = (self.status.spent > 0.0).then(|| {
+        let last = (self.v.status.spent > 0.0).then(|| {
             dim(&format!(
                 "Used {} this session. Continue later with: touchdown resume",
-                dollars(self.status.spent)
+                dollars(self.v.status.spent)
             ))
         });
         self.screen.finish(self.failed.take().map(|e| red(&e)).or(last));
@@ -338,15 +583,15 @@ impl<W: Write> App<W> {
     }
 
     fn can_choose(&self) -> bool {
-        self.busy.is_none() && self.input.text.is_empty() && !self.ideas.is_empty()
+        self.v.busy.is_none() && self.input.text.is_empty() && !self.v.ideas.is_empty()
     }
 
     fn offers(&self, cols: usize) -> Vec<String> {
         if !self.can_choose() {
             return vec![];
         }
-        let lines = self.ideas.iter().enumerate().map(|(i, idea)| {
-            let now = self.chosen == Some(i);
+        let lines = self.v.ideas.iter().enumerate().map(|(i, idea)| {
+            let now = self.v.chosen == Some(i);
             let (label, note) = (clean(&idea.label), clean(&idea.note));
             let note = if now { "enter".to_string() } else { note };
             row(&label, &dim(&note), cols, now)
@@ -355,16 +600,16 @@ impl<W: Write> App<W> {
     }
 
     fn choose(&mut self, act: Act) {
-        self.chosen = None;
+        self.v.chosen = None;
         match act {
             Act::Say(t) => {
-                self.ideas.clear();
-                self.playing |= self.goal.is_known() && t.starts_with("Fix");
+                self.v.ideas.clear();
+                self.v.playing |= self.v.goal.is_known() && t.starts_with("Fix");
                 self.submit(t);
             }
             Act::Write(t) => self.input.set(&t),
             Act::Check => {
-                self.playing = true;
+                self.v.playing = true;
                 self.send(Job::Check, "Running the tests");
             }
             Act::Resume(id) => self.send(Job::Resume(id), "Opening"),
@@ -381,9 +626,11 @@ impl<W: Write> App<W> {
 
     /// What this session cost, if that is known.
     fn bill(&self) -> String {
-        match (self.status.plan, self.status.spent > 0.0) {
+        // Each agent reports what all of them have spent so far; the highest is the newest.
+        let spent = (0..=self.crew.len()).map(|i| self.view(i).status.spent).fold(0.0, f64::max);
+        match (self.v.status.plan, spent > 0.0) {
             (true, _) => "ChatGPT plan".into(),
-            (_, true) => dollars((self.status.spent * 1000.0).ceil() / 1000.0),
+            (_, true) => dollars((spent * 1000.0).ceil() / 1000.0),
             _ => String::new(),
         }
     }
@@ -391,28 +638,47 @@ impl<W: Write> App<W> {
     fn panel(&mut self) -> Vec<String> {
         self.spots.clear();
         let shown = self.router.config.read().unwrap().panel;
-        let full = self.has_check() || !self.files.0.is_empty();
-        let show = self.playing && full && shown && self.screen.full >= WIDE && self.screen.rows >= 12;
+        let crew = self.now == 0 && self.crew_works();
+        let full = crew || self.has_check() || !self.v.files.0.is_empty();
+        let show = self.v.playing && full && shown && self.screen.full >= WIDE && self.screen.rows >= 12;
         self.screen.set_side(if show { SIDE } else { 0 });
         if !show {
             return vec![];
         }
-        let (cols, rows) = (SIDE - 4, self.screen.rows);
+        let (cols, rows) = (SIDE - 4, self.screen.rows - self.screen.top);
         let mut out = vec![String::new()];
-        if self.has_check() {
-            out.extend([self.goal.heading(), String::new(), self.goal.field(cols), String::new()]);
-            let tests = self.goal.tests((rows / 3).max(3));
+        if crew {
+            let (done, of) = (self.finished(), self.crew.len());
+            let words = format!("{done} of {of} finished");
+            out.extend([bold(&words), String::new(), goal::field(done, of, done == of, cols), String::new()]);
+        } else if self.now > 0 && self.v.goal.last().is_none() {
+            // A helper tests its own part by itself; the whole project is tested at the end.
+            let words = match &self.crew[self.now - 1].end {
+                Some((true, ..)) => bold(&green("finished")),
+                Some(_) => bold(&yellow("not finished")),
+                None => bold("working"),
+            };
+            out.extend([words, String::new()]);
+        } else if self.has_check() {
+            out.extend([self.v.goal.heading(), String::new(), self.v.goal.field(cols), String::new()]);
+            let tests = self.v.goal.tests((rows / 3).max(3));
             if !tests.is_empty() {
                 out.extend(tests);
                 out.push(String::new());
             }
         }
-        if !self.files.0.is_empty() {
+        // While helpers work, their files count too.
+        let mut list: Vec<(String, String, usize)> = vec![];
+        for tab in 0..=(if crew { self.crew.len() } else { 0 }) {
+            let tab = if crew { tab } else { self.now };
+            let files = &self.view(tab).files;
+            list.extend(files.0.iter().zip(files.list(cols)).map(|(f, l)| (f.name.clone(), l, tab)));
+        }
+        if !list.is_empty() {
             out.push(dim("changed"));
             let room = rows.saturating_sub(out.len() + 3).max(1);
-            let list = self.files.list(cols);
-            for (f, l) in self.files.0.iter().zip(&list).take(room) {
-                self.spots.push((out.len(), f.name.clone()));
+            for (name, l, tab) in list.iter().take(room) {
+                self.spots.push((out.len(), name.clone(), *tab));
                 out.push(l.clone());
             }
             if list.len() > room {
@@ -427,16 +693,19 @@ impl<W: Write> App<W> {
 
     /// The panel as one line, for small windows and for people who closed it.
     fn folded(&self) -> Option<String> {
-        if !self.playing || self.screen.side > 0 {
+        if !self.v.playing || self.screen.side > 0 {
             return None;
         }
         let cols = self.screen.cols.saturating_sub(4);
-        let left = if self.has_check() {
-            format!("{} {}", self.goal.field((cols / 4).min(30)), self.goal.heading())
+        let left = if self.now == 0 && self.crew_works() {
+            let (done, of) = (self.finished(), self.crew.len());
+            format!("{} {done} of {of} finished", goal::field(done, of, done == of, (cols / 4).min(30)))
+        } else if self.has_check() {
+            format!("{} {}", self.v.goal.field((cols / 4).min(30)), self.v.goal.heading())
         } else {
             String::new()
         };
-        let n = self.files.0.len();
+        let n = self.v.files.0.len();
         let files = match n {
             0 => String::new(),
             1 => "1 file".into(),
@@ -461,8 +730,9 @@ impl<W: Write> App<W> {
 
     /// Everything that changed, or only the file with this name.
     fn show_changes(&mut self, name: &str) {
-        self.files.look_again();
+        self.v.files.look_again();
         let chosen: Vec<(String, String, Vec<DiffLine>)> = self
+            .v
             .files
             .0
             .iter()
@@ -486,12 +756,12 @@ impl<W: Write> App<W> {
 
     /// A finished picture joins the conversation, before anything newer.
     fn settle(&mut self) {
-        if !self.reads.is_empty() {
-            let files = std::mem::take(&mut self.reads).join(", ");
+        if !self.v.reads.is_empty() {
+            let files = std::mem::take(&mut self.v.reads).join(", ");
             self.screen.add(move |cols, _| read_lines(&files, cols));
             self.screen.gap();
         }
-        if let Some((p, _)) = self.revealing.take() {
+        if let Some((p, _)) = self.v.revealing.take() {
             self.screen.add(move |cols, rows| {
                 let size = picture::room(p.shape(), cols, rows);
                 p.lines(size, 1.0, 0.0).iter().map(|l| format!("  {l}")).collect()
@@ -502,7 +772,7 @@ impl<W: Write> App<W> {
 
     /// Without the project's folder in front of paths, which says nothing new.
     fn inside(&self, s: &str) -> String {
-        clean(s).replace(&format!("{}/", self.opening.root.display()), "")
+        clean(s).replace(&format!("{}/", self.v.root.display()), "")
     }
 
     // ---- output -----------------------------------------------------------------------------
@@ -520,11 +790,11 @@ impl<W: Write> App<W> {
     }
 
     fn text_line(&mut self, l: &str) {
-        let shown = self.markdown.line(l);
-        if shown.is_empty() && self.first_text {
+        let shown = self.v.markdown.line(l);
+        if shown.is_empty() && self.v.first_text {
             return;
         }
-        if std::mem::replace(&mut self.first_text, false) {
+        if std::mem::replace(&mut self.v.first_text, false) {
             self.settle();
             self.screen.gap();
         }
@@ -532,22 +802,22 @@ impl<W: Write> App<W> {
     }
 
     fn add_text(&mut self, t: &str) {
-        self.text += &clean(t);
-        while let Some(i) = self.text.find('\n') {
-            let line: String = self.text.drain(..=i).collect();
+        self.v.text += &clean(t);
+        while let Some(i) = self.v.text.find('\n') {
+            let line: String = self.v.text.drain(..=i).collect();
             self.text_line(line.trim_end());
         }
     }
 
     fn flush_text(&mut self) {
-        let rest = std::mem::take(&mut self.text);
+        let rest = std::mem::take(&mut self.v.text);
         if !rest.trim().is_empty() {
             self.text_line(rest.trim_end());
         }
-        if !std::mem::replace(&mut self.first_text, true) {
+        if !std::mem::replace(&mut self.v.first_text, true) {
             self.screen.gap();
         }
-        self.markdown = Markdown::default();
+        self.v.markdown = Markdown::default();
     }
 
     fn show_user(&mut self, t: &str) {
@@ -573,6 +843,7 @@ impl<W: Write> App<W> {
                         .any(|s| text.starts_with(s)) => {}
                 Message::User { text, .. } => {
                     let own = text.split("\n\n<file path=").next().unwrap_or(text);
+                    let own = own.split(touchdown_core::prompt::NOTE).next().unwrap_or(own);
                     let own = own.split("\n\n(Added by the user's hooks.)").next().unwrap_or(own);
                     self.show_user(own);
                 }
@@ -610,31 +881,43 @@ impl<W: Write> App<W> {
     fn saved(&self) -> Option<(std::path::PathBuf, String)> {
         let r = self.ready.as_ref()?;
         let dir = r.tools.brain.lock().unwrap().dir().to_path_buf();
-        Some((dir, self.status.session.clone()))
+        Some((dir, self.v.status.session.clone()))
     }
 
     // ---- messages ---------------------------------------------------------------------------
 
     pub fn handle(&mut self, m: Msg) {
+        // News belongs to the main conversation, whichever is on the screen.
         match m {
             Msg::Term(e) => self.term(e),
+            Msg::Agent(Event::Member(i, e)) => self.member(i, *e),
+            Msg::Agent(Event::MemberEnd(i, ok, words)) => self.end_member(i, ok, words),
+            Msg::Picture(Some(i), id, p) => self.within(i + 1, |a| a.news(Msg::Picture(None, id, p))),
+            m => self.within(0, |a| a.news(m)),
+        }
+    }
+
+    fn news(&mut self, m: Msg) {
+        match m {
+            Msg::Term(_) => {}
             Msg::Agent(e) => self.agent(e),
             Msg::Ask(q, reply) => {
                 self.asking.push(Asking { q, reply, since: Instant::now(), why: None });
                 self.bell(5);
             }
-            Msg::Picture(id, p) => {
-                if let Some(m) = self.running.iter_mut().find(|r| r.id == id).and_then(|r| r.making.as_mut())
+            Msg::Picture(_, id, p) => {
+                if let Some(m) =
+                    self.v.running.iter_mut().find(|r| r.id == id).and_then(|r| r.making.as_mut())
                 {
                     m.done = Some(p);
                 }
             }
             Msg::Ready(r) => {
-                self.status = r.status.clone();
+                self.v.status = r.status.clone();
                 let mut r = r;
                 let history = std::mem::take(&mut r.history);
                 self.ready = Some(r);
-                self.busy = None;
+                self.v.busy = None;
                 self.new_game();
                 self.settle();
                 if !history.is_empty() {
@@ -649,24 +932,24 @@ impl<W: Write> App<W> {
             Msg::Done(r, files) => self.done(r, &files),
             Msg::Ideas(ideas, last) => {
                 // Too late once something else is going on.
-                if self.busy.is_none() && self.screen.is_empty() {
-                    self.chosen = (!ideas.is_empty()).then_some(0);
-                    self.ideas = ideas;
+                if self.v.busy.is_none() && self.screen.is_empty() {
+                    self.v.chosen = (!ideas.is_empty()).then_some(0);
+                    self.v.ideas = ideas;
                     if let Some(l) = last {
-                        self.goal.see(l);
+                        self.v.goal.see(l);
                     }
                 }
             }
             Msg::Tested(ok, ideas) => {
                 self.end_work();
-                let words = self.goal.words();
+                let words = self.v.goal.words();
                 self.say(&if ok { green(&capital(&words)) } else { yellow("The tests do not pass yet.") });
-                self.ideas = if ok { vec![] } else { ideas };
-                self.chosen = (!self.ideas.is_empty()).then_some(0);
+                self.v.ideas = if ok { vec![] } else { ideas };
+                self.v.chosen = (!self.v.ideas.is_empty()).then_some(0);
             }
             Msg::Say(r) => {
                 self.end_work();
-                self.files.look_again();
+                self.v.files.look_again();
                 match r {
                     Ok(s) => self.say(&clean(&s)),
                     Err(e) => self.say(&red(&here(&e))),
@@ -674,7 +957,7 @@ impl<W: Write> App<W> {
             }
             Msg::Connected(id, r, fresh) => {
                 if let Some(f) = fresh {
-                    self.status = f.status.clone();
+                    self.v.status = f.status.clone();
                     self.ready = Some(*f);
                 }
                 self.connected(&id, r);
@@ -686,7 +969,7 @@ impl<W: Write> App<W> {
             }
             Msg::Back(history, note) => {
                 self.end_work();
-                self.files.look_again();
+                self.v.files.look_again();
                 self.screen.clear();
                 self.replay(&history);
                 self.say(&dim(&clean(&note)));
@@ -697,14 +980,36 @@ impl<W: Write> App<W> {
                     Ok(t) => {
                         self.block("  ", &dim("On the side:"));
                         for l in clean(&t).lines() {
-                            let l = self.markdown.line(l);
+                            let l = self.v.markdown.line(l);
                             self.block("  ", &l);
                         }
-                        self.markdown = Markdown::default();
+                        self.v.markdown = Markdown::default();
                         self.screen.gap();
                     }
                     Err(e) => self.say(&red(&clean(&e))),
                 }
+            }
+            Msg::Found(r) => match r {
+                Ok(f) => {
+                    let line = |k: &Skill| {
+                        let what = format!("{} · {}", fetch::contents(k), clean(&k.description));
+                        format!("{}  {}", bold(&clean(&k.name)), dim(&what))
+                    };
+                    let mut all: Vec<(String, String)> =
+                        f.skills.iter().map(|k| (k.name.clone(), line(k))).collect();
+                    if all.len() > 1 {
+                        all.insert(0, (String::new(), bold(&format!("All {}", all.len()))));
+                    }
+                    self.picker = Some(Picker { what: Pick::Skill(f), all, filter: String::new(), at: 0 });
+                }
+                Err(e) => self.say(&red(&clean(&e))),
+            },
+            Msg::Trusted(r) => {
+                match r {
+                    Ok(true) => self.command("skills", ""),
+                    Ok(false) => self.say(&dim("They stay off.")),
+                    Err(e) => self.say(&red(&clean(&e))),
+                };
             }
             Msg::Failed(e) => {
                 // Shown after leaving, because the page goes away with the app.
@@ -716,51 +1021,48 @@ impl<W: Write> App<W> {
 
     fn bell(&mut self, after: u64) {
         // Only when the user has probably looked away.
-        if self.busy.is_some_and(|b| b.elapsed().as_secs() >= after) {
+        if self.v.busy.is_some_and(|b| b.elapsed().as_secs() >= after) {
             let _ = std::io::stderr().write_all(b"\x07");
         }
     }
 
     fn new_game(&mut self) {
-        (self.goal, self.files) = Default::default();
-        (self.playing, self.chosen) = (false, None);
-        self.ideas.clear();
-        self.reads.clear();
+        self.drop_crew();
+        (self.v.goal, self.v.files) = Default::default();
+        (self.v.playing, self.v.chosen) = (false, None);
+        self.v.ideas.clear();
+        self.v.reads.clear();
     }
 
     fn end_work(&mut self) {
         self.settle();
         self.flush_text();
-        self.busy = None;
-        self.running.clear();
-        self.activity.clear();
+        self.v.busy = None;
+        self.v.running.clear();
+        self.v.activity.clear();
     }
 
     fn done(&mut self, r: Result<Outcome, String>, files: &[String]) {
         self.bell(30);
-        let took = self.busy.map_or(0, |b| b.elapsed().as_secs());
+        let took = self.v.busy.map_or(0, |b| b.elapsed().as_secs());
         self.end_work();
         let root = self.opening.root.clone();
-        self.files.named(&root, files);
-        self.files.look_again();
-        self.playing |= !files.is_empty();
-        let cost = self.status.spent - self.spent_before;
-        let priced = self.status.price_known && !self.status.plan;
-        let bill = if priced {
-            format!(" · {}", dollars((cost * 10_000.0).ceil() / 10_000.0))
-        } else {
-            String::new()
-        };
+        self.v.files.named(&root, files);
+        self.v.files.look_again();
+        self.v.playing |= !files.is_empty();
+        let cost = self.v.status.spent - self.spent_before;
+        let priced = self.v.status.price_known && !self.v.status.plan;
+        let bill = if priced { format!(" · {}", round(cost)) } else { String::new() };
         let end = dim(&format!("{}{bill}", time(took)));
         let words = match &r {
             // Said only when the project's own check really passed.
             Ok(Outcome::Passed) => {
-                let said = self.goal.last().map_or("the check passes".into(), passed);
+                let said = self.v.goal.last().map_or("the check passes".into(), passed);
                 format!("{} {}.", bold(&green("Touchdown.")), capital(&said))
             }
             Ok(Outcome::Finished) => "Done".into(),
             Ok(Outcome::Failing) => yellow(
-                match self.goal.open() {
+                match self.v.goal.open() {
                     0 => "The check still fails".to_string(),
                     1 => "1 test still fails".into(),
                     n => format!("{n} tests still fail"),
@@ -777,7 +1079,7 @@ impl<W: Write> App<W> {
             let undo = self.ready.as_ref().is_some_and(|r| r.tools.undo.is_some());
             let git = self.opening.root.join(".git").exists();
             let say = "Commit what you just changed, with a short message. Leave everything else alone.";
-            self.ideas = [
+            self.v.ideas = [
                 git.then(|| Idea::new("Commit this", Act::Say(say.into()))),
                 Some(Idea::new("Show all changes", Act::Diff)),
                 undo.then(|| Idea::new("Undo", Act::Undo)),
@@ -787,13 +1089,13 @@ impl<W: Write> App<W> {
             .collect();
         }
         self.unread();
-        self.queued.clear();
+        self.v.queued.clear();
     }
 
     fn end_with_error(&mut self, e: &str) {
         self.say(&red(&here(e)));
         self.unread();
-        self.queued.clear();
+        self.v.queued.clear();
     }
 
     fn unread(&mut self) {
@@ -802,7 +1104,7 @@ impl<W: Write> App<W> {
             let left: Vec<String> = rd.inbox.lock().unwrap().drain(..).collect();
             if !left.is_empty() && self.input.text.is_empty() {
                 self.input.set(&left.join("\n"));
-                self.queued.clear();
+                self.v.queued.clear();
             }
         }
     }
@@ -810,13 +1112,13 @@ impl<W: Write> App<W> {
     fn agent(&mut self, e: Event) {
         match e {
             Event::Text(t) => {
-                self.activity = "Writing".into();
+                self.v.activity = "Writing".into();
                 self.add_text(&t)
             }
             Event::TextEnd => self.flush_text(),
-            Event::Thinking => self.activity = "Thinking".into(),
+            Event::Thinking => self.v.activity = "Thinking".into(),
             Event::Writing(tool) => {
-                self.activity = match tool.as_str() {
+                self.v.activity = match tool.as_str() {
                     "edit_file" | "write_file" => "Writing code",
                     "shell" => "Preparing a command",
                     _ => "Working",
@@ -825,7 +1127,7 @@ impl<W: Write> App<W> {
             }
             Event::ToolStart { id, title, name, path } => {
                 self.flush_text();
-                self.running.push(Running {
+                self.v.running.push(Running {
                     id,
                     title: clean(&title),
                     name,
@@ -836,12 +1138,12 @@ impl<W: Write> App<W> {
                 });
             }
             Event::ToolProgress { id, text } => {
-                if let Some(r) = self.running.iter_mut().find(|r| r.id == id) {
+                if let Some(r) = self.v.running.iter_mut().find(|r| r.id == id) {
                     r.note = clean(&text);
                 }
             }
             Event::Making { id, what, prompt, shape, label } => {
-                if let Some(r) = self.running.iter_mut().find(|r| r.id == id) {
+                if let Some(r) = self.v.running.iter_mut().find(|r| r.id == id) {
                     let prompt = clean(&prompt).replace('\n', " ");
                     r.making = Some(Making { what, prompt, shape, label, done: None });
                 }
@@ -849,28 +1151,33 @@ impl<W: Write> App<W> {
             // Arrives as `Msg::Picture`, made small on the way.
             Event::Picture { .. } => {}
             Event::Checked(c) => {
-                self.playing = true;
-                self.goal.see(c);
+                self.v.playing = true;
+                self.v.goal.see(c);
             }
             Event::ToolEnd { id, title, ok, summary, diff, change, .. } => {
-                let at = self.running.iter().position(|r| r.id == id);
-                let tool = at.map(|i| self.running.remove(i));
+                let at = self.v.running.iter().position(|r| r.id == id);
+                let tool = at.map(|i| self.v.running.remove(i));
                 if let Some(c) = change {
-                    self.goal.changed();
-                    self.files.edited(&self.opening.root, &c);
-                    self.playing = true;
+                    if !is_prose(&c.path) {
+                        self.v.goal.changed();
+                    }
+                    self.v.files.edited(&self.v.root, &c);
+                    self.v.playing = true;
                 }
                 if ok && tool.as_ref().is_some_and(|t| t.name == "read_file") {
                     let path = tool.and_then(|t| t.path).map_or(String::new(), |p| self.inside(&p));
-                    if !self.reads.contains(&path) {
-                        self.reads.push(path);
+                    if !self.v.reads.contains(&path) {
+                        self.v.reads.push(path);
                     }
-                    self.activity = "Thinking".into();
+                    self.v.activity = "Thinking".into();
                     return;
                 }
                 self.settle();
+                if tool.as_ref().is_some_and(|t| t.name == "start_agents") && !self.crew.is_empty() {
+                    return self.end_crew(&clean(&summary), ok);
+                }
                 let made = tool.and_then(|r| r.making?.done);
-                self.activity = "Thinking".into();
+                self.v.activity = "Thinking".into();
                 let (verb, rest) = verb(&self.inside(&title));
                 let summary = self.inside(&summary);
                 let is_check = title.starts_with("Check");
@@ -894,36 +1201,65 @@ impl<W: Write> App<W> {
                     lines.extend(diff.iter().map(|l| format!("  {l}")));
                     lines
                 });
-                self.revealing = made.map(|p| (p, Instant::now()));
-                if changed || self.running.is_empty() && is_check {
+                self.v.revealing = made.map(|p| (p, Instant::now()));
+                if changed || self.v.running.is_empty() && is_check {
                     self.screen.gap();
                 }
             }
             Event::Retry(why) => {
-                self.text.clear();
-                self.first_text = true;
-                self.activity = clean(&why);
+                self.v.text.clear();
+                self.v.first_text = true;
+                self.v.activity = clean(&why);
             }
             Event::Notice(n) => {
                 self.flush_text();
                 self.say(&dim(&clean(&n)));
             }
-            Event::Status(s) => self.status = s,
+            Event::Status(s) => self.v.status = s,
+            Event::Crew(members) => self.begin_crew(members),
+            Event::Changed(c) => {
+                let root = self.v.root.clone();
+                self.v.files.edited(&root, &c);
+                self.v.playing = true;
+            }
+            Event::Member(..) | Event::MemberEnd(..) => {}
             Event::Steered(t) => {
-                self.queued.retain(|q| !t.contains(q.as_str()));
+                self.v.queued.retain(|q| !t.contains(q.as_str()));
                 self.show_user(&t);
             }
         }
     }
 
+    /// How each helper ended stays in the conversation.
+    fn end_crew(&mut self, summary: &str, ok: bool) {
+        self.v.activity = "Thinking".into();
+        self.screen.gap();
+        for (i, t) in self.crew.iter().enumerate() {
+            let words = t.end.as_ref().map_or(String::new(), |e| clean(&e.1));
+            let left = format!(
+                "{}  {}  {} {}",
+                accent(&(i + 1).to_string()),
+                bold(&clean(&t.who.name)),
+                self.mark(i),
+                dim(&words)
+            );
+            let right = dim(&self.bill_of(i));
+            self.screen
+                .add(move |cols, _| vec![format!("  {}", ends(&left, &right, cols.saturating_sub(4)))]);
+        }
+        self.screen.gap();
+        let words = capital(summary);
+        self.say(&if ok { dim(&words) } else { red(&words) });
+    }
+
     // ---- commands ---------------------------------------------------------------------------
 
     fn send(&mut self, job: Job, activity: &str) {
-        self.busy = Some(Instant::now());
-        self.activity = activity.into();
-        self.ideas.clear();
-        self.chosen = None;
-        self.spent_before = self.status.spent;
+        self.v.busy = Some(Instant::now());
+        self.v.activity = activity.into();
+        self.v.ideas.clear();
+        self.v.chosen = None;
+        self.spent_before = self.v.status.spent;
         // Cleared here, not on the worker, so a stop pressed right after sending is kept.
         self.cancel.reset();
         if let Some(j) = &self.jobs {
@@ -937,6 +1273,24 @@ impl<W: Write> App<W> {
             return;
         }
         self.screen.up = 0;
+        // Copied from a website; no model is needed to understand it.
+        if fetch::is_line(&text) {
+            self.go(0);
+            return self.command("skills", &format!("add {text}"));
+        }
+        if self.now > 0 {
+            let here = ["/diff", "/help", "/mode", "/cost", "/quit", "/exit"];
+            let word = text.split_whitespace().next().unwrap_or("");
+            let t = &self.crew[self.now - 1];
+            if t.end.is_none() && !text.starts_with('/') {
+                t.who.inbox.lock().unwrap().push_back(text.clone());
+                return self.v.queued.push(text);
+            }
+            // A helper that is done cannot answer any more, so the main agent does.
+            if !here.contains(&word) {
+                self.go(0);
+            }
+        }
         if let Some(c) =
             text.strip_prefix('/').filter(|c| !c.split_whitespace().next().unwrap_or("").contains('/'))
         {
@@ -947,12 +1301,16 @@ impl<W: Write> App<W> {
             self.waiting.push(text);
             return;
         };
-        if self.busy.is_some() {
+        if self.v.busy.is_some() {
             r.inbox.lock().unwrap().push_back(text.clone());
-            self.queued.push(text);
+            // In the main conversation the user speaks to everyone.
+            let working = self.crew.iter().filter(|t| t.end.is_none());
+            working.for_each(|t| t.who.inbox.lock().unwrap().push_back(text.clone()));
+            self.v.queued.push(text);
             return;
         }
-        self.goal.begin();
+        self.drop_crew();
+        self.v.goal.begin();
         self.show_user(&text);
         self.send(Job::Turn(text), "Thinking");
     }
@@ -968,7 +1326,7 @@ impl<W: Write> App<W> {
         }
         let while_busy =
             matches!(name, "help" | "cost" | "mode" | "skills" | "brain" | "btw" | "context" | "diff");
-        if self.busy.is_some() && !while_busy {
+        if self.v.busy.is_some() && !while_busy {
             return self.say(&dim("Wait for the current work, or press Esc to stop it."));
         }
         match name {
@@ -996,7 +1354,7 @@ impl<W: Write> App<W> {
                 self.flush_text();
                 self.block("  ", &dim(&format!("/btw {}", clean(args))));
                 self.screen.gap();
-                let (tools, s) = (self.ready.as_ref().unwrap().tools.clone(), self.status.clone());
+                let (tools, s) = (self.ready.as_ref().unwrap().tools.clone(), self.v.status.clone());
                 let (tx, q) = (self.tx.clone(), args.to_string());
                 std::thread::spawn(move || {
                     let r = side_question(&tools, &s.choice, &s.session, &q, &Cancel::default());
@@ -1026,13 +1384,23 @@ impl<W: Write> App<W> {
             "parallel" => {
                 let goals: Vec<String> =
                     args.split('|').map(|g| g.trim().to_string()).filter(|g| !g.is_empty()).collect();
-                if goals.len() < 2 {
+                if goals.is_empty() {
+                    return self.say(&dim("Say what to do, in your own words: /parallel tests for login, search and settings. Or just ask for agents in a normal message."));
+                }
+                if !self.ready.as_ref().unwrap().tools.specs.iter().any(|t| t.name == "start_agents") {
                     return self.say(&dim(
-                        "Give at least two tasks: /parallel add tests for login | fix the footer on phones",
+                        "Agents need a git project, because each works in its own copy. Run: git init",
                     ));
                 }
-                self.show_user(&format!("/parallel {args}"));
-                self.send(Job::Parallel(goals), "Working in parallel");
+                self.submit(match goals.len() {
+                    1 => {
+                        format!("Split this between several agents that work at the same time: {}", goals[0])
+                    }
+                    _ => format!(
+                        "Give each of these tasks to its own agent, all at the same time:\n- {}",
+                        goals.join("\n- ")
+                    ),
+                });
             }
             "mode" => {
                 let m = match args {
@@ -1049,7 +1417,7 @@ impl<W: Write> App<W> {
                 }));
             }
             "cost" => {
-                let s = &self.status;
+                let s = &self.v.status;
                 let cached = (s.cached * 100).checked_div(s.input).unwrap_or(0);
                 let t = format!(
                     "Used {}{} · {} tokens in ({cached}% from cache) · {} out",
@@ -1065,22 +1433,7 @@ impl<W: Write> App<W> {
                 );
                 self.say(&t);
             }
-            "skills" => {
-                let t: Vec<String> = self
-                    .ready
-                    .as_ref()
-                    .unwrap()
-                    .tools
-                    .skills
-                    .iter()
-                    .map(|s| format!("{} {}", code(&format!("/{}", clean(&s.name))), clean(&s.description)))
-                    .collect();
-                self.say(&if t.is_empty() {
-                    dim("No skills yet. Put a folder with a SKILL.md in ~/.config/touchdown/skills.")
-                } else {
-                    t.join("\n")
-                });
-            }
+            "skills" | "skill" => self.skills(args),
             "brain" => {
                 let t = {
                     let tools = &self.ready.as_ref().unwrap().tools;
@@ -1105,7 +1458,7 @@ impl<W: Write> App<W> {
                 self.say(&t);
             }
             _ => {
-                let known = self.ready.as_ref().unwrap().tools.skills.iter().any(|s| s.name == name);
+                let known = self.ready.as_ref().unwrap().tools.skills().iter().any(|s| s.name == name);
                 if known {
                     let t = format!("Use the skill `{name}`. {args}");
                     self.show_user(&format!("/{name} {args}"));
@@ -1117,13 +1470,90 @@ impl<W: Write> App<W> {
         }
     }
 
+    fn skills(&mut self, args: &str) {
+        const HOW: &str =
+            "Add one: /skills add <GitHub link>. Or paste the link in a message and say what it is.";
+        let tools = self.ready.as_ref().unwrap().tools.clone();
+        let (word, rest) = args.split_once(char::is_whitespace).unwrap_or((args, ""));
+        match word {
+            "" | "list" => {
+                let off = tools.refresh_skills();
+                let mut t: Vec<String> = tools
+                    .skills()
+                    .iter()
+                    .map(|s| format!("{} {}", code(&format!("/{}", clean(&s.name))), clean(&s.description)))
+                    .collect();
+                if t.is_empty() {
+                    t.push(dim("No skills yet. A skill teaches the agent a task."));
+                }
+                if !off.is_empty() {
+                    let names = clean(&off.join(", "));
+                    t.push(yellow(&format!(
+                        "New in this project and still off: {names}. Turn on: /skills trust"
+                    )));
+                }
+                self.say(&format!("{}\n\n{}", t.join("\n"), dim(HOW)));
+            }
+            "add" if rest.trim().is_empty() => self.say(&dim(HOW)),
+            "add" => {
+                self.say(&dim("Getting the skill"));
+                let (tx, text) = (self.tx.clone(), rest.to_string());
+                std::thread::spawn(move || {
+                    let r = fetch::fetch(tools.router.home(), &text, &[], &Cancel::default());
+                    let _ = tx.send(Msg::Found(r));
+                });
+            }
+            "remove" => {
+                let r = fetch::remove(tools.router.home(), rest.trim());
+                tools.refresh_skills();
+                self.say(&match r {
+                    Ok(()) => dim(&format!("Removed {}.", clean(rest.trim()))),
+                    Err(e) => red(&clean(&e)),
+                });
+            }
+            "trust" => {
+                let (tx, home) = (self.tx.clone(), self.router.home().clone());
+                std::thread::spawn(move || {
+                    let r = worker::trust(&home, &tools.root, &*tools.ui);
+                    tools.refresh_skills();
+                    let _ = tx.send(Msg::Trusted(r));
+                });
+            }
+            // A bare link after /skills can only mean one thing.
+            _ if word.contains('/') || word.starts_with("npx") => self.skills(&format!("add {args}")),
+            _ => self.say(&dim("/skills lists them. Also: /skills add, /skills remove <name>")),
+        }
+    }
+
+    fn add_skills(&mut self, found: &Found, name: &str) {
+        let tools = self.ready.as_ref().unwrap().tools.clone();
+        let chosen = found.skills.iter().filter(|k| name.is_empty() || k.name == name);
+        let mut added = vec![];
+        for k in chosen {
+            match fetch::install(tools.router.home(), k) {
+                Ok(k) => added.push(code(&format!("/{}", clean(&k.name)))),
+                Err(e) => self.say(&red(&clean(&e))),
+            }
+        }
+        tools.refresh_skills();
+        if !added.is_empty() {
+            let it = if added.len() == 1 { "it" } else { "them" };
+            let list = added.join(" ");
+            self.say(&format!(
+                "{} {list}\n{}",
+                green("Added"),
+                dim(&format!("Use {it} now, or just describe the task."))
+            ));
+        }
+    }
+
     /// A bar for each part of what the model gets with every request.
     fn context(&self) -> String {
         let Some((dir, id)) = self.saved() else { return String::new() };
         let (system, history) = Session::read(&dir, &id).unwrap_or_default();
         let parts = breakdown(&system, &history, &self.ready.as_ref().unwrap().tools.specs);
         let all: usize = parts.iter().map(|p| p.1).sum();
-        let size = self.status.context_size.max(1) as usize;
+        let size = self.v.status.context_size.max(1) as usize;
         let mut t = format!(
             "About {} of {} tokens, {}% full\n",
             count(all as u64),
@@ -1323,8 +1753,8 @@ impl<W: Write> App<W> {
             let skills = self
                 .ready
                 .iter()
-                .flat_map(|r| r.tools.skills.iter())
-                .map(|s| (format!("/{}", s.name), s.description.clone()));
+                .flat_map(|r| r.tools.skills())
+                .map(|s| (format!("/{}", s.name), s.description));
             return COMMANDS
                 .iter()
                 .map(|(c, d)| (c.to_string(), d.to_string()))
@@ -1378,8 +1808,15 @@ impl<W: Write> App<W> {
                     None => self.screen.scroll(if up { 3 } else { -3 }),
                 }
             }
+            MouseEventKind::Down(MouseButton::Left) if at.0 == 0 && !self.tabs.is_empty() => {
+                if let Some(i) = self.tabs.iter().position(|t| (t.0..t.1).contains(&at.1)) {
+                    self.go(i);
+                }
+            }
             MouseEventKind::Down(MouseButton::Left) if self.screen.side > 0 && at.1 >= self.screen.cols => {
-                if let Some((_, name)) = self.spots.iter().find(|s| s.0 == at.0).cloned() {
+                let row = at.0.wrapping_sub(self.screen.top);
+                if let Some((_, name, tab)) = self.spots.iter().find(|s| s.0 == row).cloned() {
+                    self.go(tab);
                     self.screen.up = 0;
                     self.show_changes(&name);
                 }
@@ -1451,24 +1888,30 @@ impl<W: Write> App<W> {
             KeyCode::Down if !hints.is_empty() => self.suggest = (self.suggest + 1).min(hints.len() - 1),
             KeyCode::Char('p') if ctrl => self.turn_panel(),
             KeyCode::Down if self.can_choose() => {
-                self.chosen = Some(self.chosen.map_or(0, |i| (i + 1).min(self.ideas.len() - 1)));
+                self.v.chosen = Some(self.v.chosen.map_or(0, |i| (i + 1).min(self.v.ideas.len() - 1)));
             }
-            KeyCode::Up if self.can_choose() && self.chosen.is_some() => {
+            KeyCode::Up if self.can_choose() && self.v.chosen.is_some() => {
                 // On the start screen the first stays chosen; later, up goes back to the text box.
                 let first = if self.screen.is_empty() { Some(0) } else { None };
-                self.chosen = self.chosen.and_then(|i| i.checked_sub(1)).or(first);
+                self.v.chosen = self.v.chosen.and_then(|i| i.checked_sub(1)).or(first);
             }
-            KeyCode::Enter if self.can_choose() && self.chosen.is_some() => {
-                let act = self.ideas[self.chosen.unwrap()].act.clone();
+            KeyCode::Enter if self.can_choose() && self.v.chosen.is_some() => {
+                let act = self.v.ideas[self.v.chosen.unwrap()].act.clone();
                 self.choose(act);
             }
             KeyCode::Enter => {
                 let t = self.input.take();
                 self.submit(t);
             }
+            KeyCode::Left | KeyCode::Right if !self.crew.is_empty() && self.input.text.is_empty() => {
+                let n = self.crew.len() + 1;
+                let step = if k.code == KeyCode::Right { 1 } else { n - 1 };
+                self.go((self.now + step) % n);
+            }
             KeyCode::BackTab => self.set_mode(worker::next_mode(self.mode)),
-            KeyCode::Esc if self.busy.is_some() => self.stop(),
+            KeyCode::Esc if self.v.busy.is_some() => self.stop(),
             KeyCode::Esc if !self.input.text.is_empty() => self.input.set(""),
+            KeyCode::Esc if self.now > 0 => self.go(0),
             KeyCode::Esc if self.ready.is_some() => match self.back.take() {
                 Some(_) => self.pick_point(),
                 None => self.back = Some(Instant::now()),
@@ -1486,9 +1929,13 @@ impl<W: Write> App<W> {
         }
     }
 
+    /// In a helper's tab this stops only that one.
     fn stop(&mut self) {
-        self.cancel.stop();
-        self.activity = "Stopping".into();
+        match self.now {
+            0 => self.cancel.stop(),
+            i => self.crew[i - 1].who.cancel.stop(),
+        }
+        self.v.activity = "Stopping".into();
     }
 
     fn interrupt(&mut self) {
@@ -1496,7 +1943,7 @@ impl<W: Write> App<W> {
             let _ = a.reply.send(Answer::No(None));
             self.stop();
         } else if self.picker.take().is_some() || self.form.take().is_some() {
-        } else if self.busy.is_some() {
+        } else if self.v.busy.is_some() {
             self.stop();
         } else if !self.input.text.is_empty() {
             self.input.set("");
@@ -1580,6 +2027,7 @@ impl<W: Write> App<W> {
                         self.picker =
                             Some(Picker { what: Pick::Back(v, text), all, filter: String::new(), at: 0 });
                     }
+                    Pick::Skill(found) => self.add_skills(&found, &v),
                     Pick::Back(id, text) => {
                         self.send(Job::Rewind(id, v == "both"), "Going back");
                         self.input.set(&text);
@@ -1593,28 +2041,30 @@ impl<W: Write> App<W> {
     // ---- footer -----------------------------------------------------------------------------
 
     pub fn draw(&mut self) {
+        let tabs = self.bar();
+        self.screen.top = tabs.len();
         let side = self.panel();
         let cols = self.screen.cols;
         let spin: String =
             (0..DOTS).map(|i| if i == self.frame / 3 % DOTS { accent("●") } else { dim("●") }).collect();
         let head = if self.screen.is_empty() { self.opening(&self.opening) } else { vec![] };
         let mut f: Vec<String> = vec![];
-        if !self.reads.is_empty() {
-            f.extend(read_lines(&self.reads.join(", "), cols));
+        if !self.v.reads.is_empty() {
+            f.extend(read_lines(&self.v.reads.join(", "), cols));
             f.push(String::new());
         }
-        if !self.text.trim().is_empty() {
-            f.extend(wrap(&self.text, cols.saturating_sub(4)).iter().map(|l| format!("  {l}")));
+        if !self.v.text.trim().is_empty() {
+            f.extend(wrap(&self.v.text, cols.saturating_sub(4)).iter().map(|l| format!("  {l}")));
             f.push(String::new());
         }
-        if let Some((p, t)) = &self.revealing {
+        if let Some((p, t)) = &self.v.revealing {
             let size = picture::room(p.shape(), cols, self.screen.rows);
             let t = t.elapsed().as_secs_f64();
             f.extend(p.lines(size, t / picture::REVEAL.as_secs_f64(), t).iter().map(|l| format!("  {l}")));
             f.push(String::new());
         }
         // One at a time gets the large view; the others stay lines.
-        let large = self.running.iter().find_map(|r| Some((r, r.making.as_ref()?)));
+        let large = self.v.running.iter().find_map(|r| Some((r, r.making.as_ref()?)));
         if let Some((r, m)) = large.filter(|_| self.asking.is_empty() && self.picker.is_none()) {
             let time = r.since.elapsed();
             let size = picture::room(m.shape, cols, self.screen.rows);
@@ -1625,7 +2075,15 @@ impl<W: Write> App<W> {
             f.push(dim(&fit(&format!("  “{}”", m.prompt), cols - 1)));
         }
         let shown = large.map(|l| l.0.id).filter(|_| self.asking.is_empty() && self.picker.is_none());
-        for r in self.running.iter().filter(|r| Some(r.id) != shown).take(8) {
+        if self.now == 0 && self.crew_works() {
+            f.extend(self.overview(cols - 4));
+        }
+        let crew = !self.crew.is_empty();
+        for r in self.v.running.iter().filter(|r| Some(r.id) != shown).take(8) {
+            // The helpers have lines of their own until their work is combined.
+            if r.name == "start_agents" && crew && self.finished() < self.crew.len() {
+                continue;
+            }
             let t = r.since.elapsed().as_secs();
             let clock = if t > 1 { time(t) + " · " } else { String::new() };
             let title = match r.title.strip_prefix("Check ") {
@@ -1638,13 +2096,13 @@ impl<W: Write> App<W> {
                 ends(&format!("{spin} {title}  {note}"), &dim(&format!("{clock}esc stops")), cols - 4)
             ));
         }
-        if let (Some(b), true) = (self.busy, self.running.is_empty() && self.asking.is_empty()) {
+        if let (Some(b), true) = (self.v.busy, self.v.running.is_empty() && self.asking.is_empty()) {
             let clock = dim(&format!("{} · esc stops", time(b.elapsed().as_secs())));
-            f.push(format!("  {}", ends(&format!("{spin} {}", self.activity), &clock, cols - 4)));
+            f.push(format!("  {}", ends(&format!("{spin} {}", self.v.activity), &clock, cols - 4)));
         } else if self.ready.is_none() && !self.quit && head.is_empty() {
             f.push(format!("  {spin} {}", dim("Reading the project")));
         }
-        for q in &self.queued {
+        for q in &self.v.queued {
             f.push(dim(&fit(&format!("  {} (will be read next)", clean(q).replace('\n', " ")), cols - 2)));
         }
         if !self.screen.is_empty() && self.asking.is_empty() && self.picker.is_none() && self.form.is_none() {
@@ -1705,12 +2163,20 @@ impl<W: Write> App<W> {
                     Pick::Session => "Conversation:",
                     Pick::Point => "Go back to before:",
                     Pick::Back(..) => "Take back:",
+                    Pick::Skill(_) => "Add a skill:",
                 }),
                 p.filter
             ));
             cursor = (f.len() - 1, width(f.last().unwrap()));
             let place = format!("   {} of {}", (p.at + 1).min(shown.len()), shown.len());
             *f.last_mut().unwrap() += &dim(&place);
+            if let Pick::Skill(found) = &p.what {
+                let from = format!(
+                    "From {}. A skill tells the agent how to work, so add only what you trust.",
+                    clean(&found.from)
+                );
+                f.extend(wrap(&dim(&from), cols - 4).into_iter().map(|l| format!("  {l}")));
+            }
             let room = self.screen.rows.saturating_sub(8).clamp(3, 20);
             let first = p.at.saturating_sub(room - 1);
             for (i, (_, l)) in shown.iter().enumerate().skip(first).take(room) {
@@ -1788,11 +2254,20 @@ impl<W: Write> App<W> {
             }
         }
         cursor.0 = cursor.0.min(f.len() - 1);
-        self.screen.draw(&head, &live, &f, cursor, &side);
+        self.screen.draw(&head, &live, &f, cursor, &side, &tabs);
     }
 
     fn placeholder(&self) -> &'static str {
-        match (self.busy.is_some(), self.screen.is_empty(), self.ideas.is_empty()) {
+        if self.now > 0 && self.crew[self.now - 1].end.is_none() {
+            return "Tell this agent something";
+        }
+        if self.now > 0 {
+            return "This agent is done. Type to go on in Main";
+        }
+        if self.crew_works() {
+            return "Tell all agents something";
+        }
+        match (self.v.busy.is_some(), self.screen.is_empty(), self.v.ideas.is_empty()) {
             (true, ..) => "Add something while it works",
             (_, true, true) => "Type a goal",
             (_, true, _) => "Type a goal, or choose one with the arrows",
@@ -1815,7 +2290,7 @@ impl<W: Write> App<W> {
         if self.screen.up > 0 {
             return accent(&format!("↓ {} more lines", self.screen.up));
         }
-        let s = &self.status;
+        let s = &self.v.status;
         let mut parts = vec![];
         if s.context_size > 0 && s.context_used * 100 / s.context_size >= 50 {
             parts.push(yellow(&format!("{}% full", s.context_used * 100 / s.context_size)));
@@ -1824,7 +2299,7 @@ impl<W: Write> App<W> {
         if !matches!(s.choice.as_str(), "" | "auto") {
             parts.push(dim(&clean(&s.model)));
         }
-        if !self.playing && !self.bill().is_empty() {
+        if !self.v.playing && !self.bill().is_empty() {
             parts.push(dim(&self.bill()));
         }
         parts.push(match self.mode {
@@ -1866,6 +2341,11 @@ fn read_lines(files: &str, cols: usize) -> Vec<String> {
     let lines = wrap(files, cols.saturating_sub(11));
     let lead = |i| if i == 0 { "read" } else { "" };
     lines.iter().enumerate().map(|(i, l)| format!("  {}", dim(&format!("{:<6} {l}", lead(i))))).collect()
+}
+
+/// Small sums do not need six digits.
+fn round(sum: f64) -> String {
+    dollars((sum * 10_000.0).ceil() / 10_000.0)
 }
 
 /// `+3 -1` in the usual colours.
@@ -2017,11 +2497,23 @@ mod tests {
             check: Option<&str>,
             (cols, rows): (u16, u16),
         ) -> Bed {
+            let dir = Bed::folder(name);
+            Bed::open(dir, Fake::new(answers), mode, check, (cols, rows))
+        }
+        fn folder(name: &str) -> std::path::PathBuf {
             let dir = std::env::temp_dir().join(format!("td-tui-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(dir.join("app")).unwrap();
             std::fs::write(dir.join("app/a.txt"), "x\n").unwrap();
-            let fake = Fake::new(answers);
+            dir
+        }
+        fn open(
+            dir: std::path::PathBuf,
+            fake: Fake,
+            mode: Mode,
+            check: Option<&str>,
+            (cols, rows): (u16, u16),
+        ) -> Bed {
             let router =
                 Arc::new(Router::for_test(Home(dir.join("home")), Config::default(), fake.provider()));
             let (tx, rx) = mpsc::channel();
@@ -2077,7 +2569,7 @@ mod tests {
         b.write("change it");
         assert!(b.see().contains("  change it"));
         b.key(KeyCode::Enter);
-        b.until(|a| a.busy.is_none());
+        b.until(|a| a.v.busy.is_none());
         let s = b.see();
         for part in [
             "  change it",
@@ -2097,7 +2589,7 @@ mod tests {
         b.write("/und");
         assert!(b.see().contains("take back the last change"));
         b.key(KeyCode::Enter);
-        b.until(|a| a.busy.is_none());
+        b.until(|a| a.v.busy.is_none());
         assert!(b.see().contains("Undid") && !b.see().contains("1 file"));
         assert_eq!(std::fs::read_to_string(b.dir.join("app/a.txt")).unwrap(), "x\n");
         b.write("@a.t");
@@ -2108,7 +2600,7 @@ mod tests {
     #[test]
     fn the_start_screen_fits_every_size() {
         let mut b = Bed::new("open", vec![], Mode::Auto);
-        b.until(|a| !a.ideas.is_empty());
+        b.until(|a| !a.v.ideas.is_empty());
         let s = b.see();
         for part in [logo::LOGO[1], "What is the goal?", "Summarise these files", "enter", "Type a goal"] {
             assert!(s.contains(part), "missing {part:?} in\n{s}");
@@ -2135,8 +2627,173 @@ mod tests {
         assert!(!b.see().contains("Summarise"));
         b.key(KeyCode::Backspace);
         b.key(KeyCode::Enter);
-        b.until(|a| a.busy.is_none());
+        b.until(|a| a.v.busy.is_none());
         assert!(b.see().contains("Summarise the documents"), "{}", b.see());
+    }
+
+    /// The first request starts two helpers, `left` and `right`. They wait until the test lets them go on.
+    fn crew_bed(name: &str, size: (u16, u16)) -> (Bed, Arc<std::sync::atomic::AtomicBool>) {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let dir = Bed::folder(name);
+        std::fs::write(dir.join("app/b.txt"), "x\n").unwrap();
+        git::run(&dir.join("app"), &["init", "-q"]).unwrap();
+        let go = Arc::new(AtomicBool::new(false));
+        let (wait, mut started) = (go.clone(), false);
+        let fake = Fake::with(move |req| {
+            let m = req["messages"].as_array().unwrap();
+            let text = req["messages"].to_string();
+            let tool = m.last().unwrap()["role"] == "tool";
+            for (name, file) in [("left", "a.txt"), ("right", "b.txt")] {
+                if text.contains(&format!("{name} job\\n\\n(You are one of 2")) {
+                    if name == "right" && !wait.load(Ordering::SeqCst) {
+                        // Reads again and again, one short step after the other.
+                        std::thread::sleep(Duration::from_millis(30));
+                        return Reply::call("list_files", json!({}));
+                    }
+                    if tool || text.contains("shorter") {
+                        return Reply::text(&format!("The {name} part is ready."));
+                    }
+                    return Reply::call("edit_file", json!({"path": file, "old": "x", "new": name}));
+                }
+            }
+            let job = |n: &str| json!({"name": n, "task": format!("{n} job")});
+            match std::mem::replace(&mut started, true) {
+                false => Reply::call("start_agents", json!({"agents": [job("left"), job("right")]})),
+                true => Reply::text("Both parts are in."),
+            }
+        });
+        (Bed::open(dir, fake, Mode::Auto, None, size), go)
+    }
+
+    #[test]
+    fn helpers_work_in_tabs() {
+        let (mut b, go) = crew_bed("crew", (120, 40));
+        b.write("do both with agents");
+        b.key(KeyCode::Enter);
+        b.until(|a| a.finished() == 1);
+        let s = b.see();
+        for part in ["Main ", "1 left", "2 right", "switches", "1 of 2 finished", "a.txt", "Tell all agents"]
+        {
+            assert!(s.contains(part), "missing {part:?} in\n{s}");
+        }
+        // Its own tab shows what it was told and what it did.
+        b.key(KeyCode::Right);
+        let s = b.see();
+        assert!(
+            s.contains("left job") && s.contains("edit   a.txt") && s.contains("The left part is ready."),
+            "{s}"
+        );
+        assert!(!s.contains("do both"), "{s}");
+        // A click opens the other one, and typing reaches only it.
+        let click = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: b.app.tabs[2].0 as u16 + 1,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        };
+        b.app.handle(Msg::Term(Term::Mouse(click)));
+        assert_eq!(b.app.now, 2);
+        b.write("make it shorter");
+        b.key(KeyCode::Enter);
+        go.store(true, std::sync::atomic::Ordering::SeqCst);
+        b.until(|a| a.view(0).busy.is_none());
+        let s = b.see();
+        assert!(
+            s.contains("right job") && s.contains("make it shorter") && s.contains("This agent is done"),
+            "{s}"
+        );
+        b.key(KeyCode::Esc);
+        let s = b.see();
+        assert!(
+            s.contains("Both parts are in.") && s.contains("2 of 2 finished") && !s.contains("right job"),
+            "{s}"
+        );
+        assert_eq!(std::fs::read_to_string(b.dir.join("app/a.txt")).unwrap(), "left\n");
+        // What the helpers did is part of the conversation's changes.
+        b.write("/diff");
+        b.key(KeyCode::Enter);
+        assert!(b.see().contains("+ left"), "{}", b.see());
+        // The next task puts the tabs away.
+        b.write("thanks");
+        b.key(KeyCode::Enter);
+        b.until(|a| a.v.busy.is_none());
+        assert!(b.app.crew.is_empty() && !b.see().contains("switches"));
+    }
+
+    #[test]
+    fn one_helper_can_be_stopped_alone_in_a_small_window() {
+        let (mut b, _go) = crew_bed("crewstop", (44, 14));
+        b.write("do both");
+        b.key(KeyCode::Enter);
+        b.until(|a| a.finished() == 1);
+        assert!(b.see().contains("1 of 2"), "{}", b.see());
+        b.key(KeyCode::Left);
+        assert_eq!(b.app.now, 2);
+        b.key(KeyCode::Esc);
+        b.until(|a| a.view(0).busy.is_none());
+        assert!(matches!(&b.app.crew[1].end, Some((false, w, _)) if w.contains("stopped")));
+        assert_eq!(
+            std::fs::read_to_string(b.dir.join("app/a.txt")).unwrap(),
+            "left\n",
+            "the other one counts"
+        );
+        for size in [(20, 6), (30, 10), (200, 60)] {
+            b.app.handle(Msg::Term(Term::Resize(size.0, size.1)));
+            (0..3).for_each(|i| {
+                b.app.go(i);
+                b.app.draw();
+            });
+        }
+    }
+
+    #[test]
+    fn a_skill_can_be_used_the_moment_it_is_added() {
+        let dir = Bed::folder("skill");
+        for (name, about) in [("pdf", "Fill in forms"), ("tea", "Make tea")] {
+            let to = dir.join("shop/skills").join(name);
+            std::fs::create_dir_all(&to).unwrap();
+            let text = format!("---\nname: {name}\ndescription: {about}\n---\nDo {name} with $ARGUMENTS");
+            std::fs::write(to.join("SKILL.md"), text).unwrap();
+        }
+        let answers = vec![
+            Reply::call("skill", serde_json::json!({"name": "tea", "arguments": "milk"})),
+            Reply::text("Tea is ready."),
+        ];
+        let mut b = Bed::open(dir.clone(), Fake::new(answers), Mode::Auto, None, (90, 30));
+        b.write("/skills");
+        b.key(KeyCode::Enter);
+        assert!(b.see().contains("No skills yet"));
+
+        b.write(&format!("/skills add {}", dir.join("shop").display()));
+        b.key(KeyCode::Enter);
+        b.until(|a| a.picker.is_some());
+        let s = b.see();
+        assert!(
+            s.contains("All 2") && s.contains("1 file · Make tea") && s.contains("only what you trust"),
+            "{s}"
+        );
+        b.write("tea");
+        b.key(KeyCode::Enter);
+        assert!(b.see().contains("Added /tea"));
+
+        // The same session, the same agent.
+        b.write("/te");
+        assert!(b.see().contains("Make tea"));
+        b.write("a milk");
+        b.key(KeyCode::Enter);
+        b.until(|a| a.v.busy.is_none());
+        let chats = b.fake.chats();
+        assert!(
+            chats[0].to_string().contains("- tea: Make tea")
+                && !chats[0].to_string().contains("Fill in forms")
+        );
+        assert!(chats[1].to_string().contains("Do tea with milk"));
+
+        b.write("/skills remove tea");
+        b.key(KeyCode::Enter);
+        b.write("/skills");
+        b.key(KeyCode::Enter);
+        assert!(b.see().contains("Removed tea") && b.see().contains("No skills yet"));
     }
 
     #[test]
@@ -2144,7 +2801,7 @@ mod tests {
         let mut b = Bed::sized("limit", vec![Reply::text("Hello.")], Mode::Auto, None, (110, 30));
         b.app.router.config.write().unwrap().spend_limit_usd = 0.5;
         b.app.router.charge(1.0);
-        b.app.playing = true;
+        b.app.v.playing = true;
         b.write("hi");
         b.key(KeyCode::Enter);
         let end = Instant::now() + Duration::from_secs(10);
@@ -2160,7 +2817,7 @@ mod tests {
         assert!(b.see().contains("Continue?"));
         b.app.asking[0].since = Instant::now() - Duration::from_secs(1);
         b.key(KeyCode::Char('y'));
-        b.until(|a| a.busy.is_none());
+        b.until(|a| a.v.busy.is_none());
         assert!(b.see().contains("Hello."));
     }
 
@@ -2182,10 +2839,10 @@ mod tests {
         assert_eq!(b.app.screen.side, 0);
         b.write("fix it");
         b.key(KeyCode::Enter);
-        b.until(|a| a.goal.open() == 1);
+        b.until(|a| a.v.goal.open() == 1);
         let s = b.see();
         assert!(s.contains("0 of 1 fixed") && s.contains("✗ a") && s.contains("changed"), "{s}");
-        b.until(|a| a.busy.is_none());
+        b.until(|a| a.v.busy.is_none());
         let s = b.see();
         for part in
             ["Touchdown. 2 tests pass.", "1 of 1 fixed", "✓ a", "Show all changes", "ctrl+p hides", "━┃"]
@@ -2194,7 +2851,7 @@ mod tests {
         }
         // Nothing is chosen until the user asks, so Enter cannot start something by accident.
         b.key(KeyCode::Enter);
-        assert!(b.app.busy.is_none());
+        assert!(b.app.v.busy.is_none());
         // A click on a file shows its whole change against the start.
         let row = b.app.spots[0].0 as u16;
         let click = MouseEvent {
@@ -2215,8 +2872,8 @@ mod tests {
         assert!(!Config::load(b.app.router.home()).unwrap().panel);
         b.write("/undo");
         b.key(KeyCode::Enter);
-        b.until(|a| a.busy.is_none());
-        assert!(b.app.files.0.is_empty(), "{}", b.see());
+        b.until(|a| a.v.busy.is_none());
+        assert!(b.app.v.files.0.is_empty(), "{}", b.see());
     }
 
     #[test]
@@ -2243,7 +2900,7 @@ mod tests {
         let mut png = std::io::Cursor::new(vec![]);
         let red = image::RgbaImage::from_pixel(64, 64, image::Rgba([220, 30, 30, 255]));
         red.write_to(&mut png, image::ImageFormat::Png).unwrap();
-        b.app.handle(Msg::Picture(7, Picture::read(png.get_ref()).unwrap()));
+        b.app.handle(Msg::Picture(None, 7, Picture::read(png.get_ref()).unwrap()));
         let end = Event::ToolEnd {
             id: 7,
             title: "Create image cat.png".into(),
@@ -2254,7 +2911,7 @@ mod tests {
             change: None,
         };
         event(&mut b, end);
-        b.until(|a| a.revealing.is_none());
+        b.until(|a| a.v.revealing.is_none());
         let s = b.see();
         assert!(s.contains("  create image cat.png") && s.contains("cat.png, $0.003"), "{s}");
         assert_eq!(s.matches('▀').count(), 28 * 14, "{s}");
@@ -2280,7 +2937,7 @@ mod tests {
         b.app.asking[0].since = Instant::now() - Duration::from_secs(5);
         b.write("nuse z");
         b.key(KeyCode::Enter);
-        b.until(|a| a.busy.is_none());
+        b.until(|a| a.v.busy.is_none());
         assert_eq!(std::fs::read_to_string(b.dir.join("app/a.txt")).unwrap(), "x\n");
         assert!(b.see().contains("The user said no: use z"));
     }
@@ -2291,10 +2948,11 @@ mod tests {
         b.write("/model");
         b.key(KeyCode::Enter);
         b.write("t/be");
-        assert!(b.see().contains("  t/best"));
-        b.key(KeyCode::Down);
+        // The model itself comes before the preset that uses it.
+        let s = b.see();
+        assert!(s.contains("▌t/best"), "{s}");
         b.key(KeyCode::Enter);
-        b.until(|a| a.busy.is_none());
+        b.until(|a| a.v.busy.is_none());
         assert!(b.see().contains("Using best."), "{}", b.see());
         // Media models are in the same list; choosing one leaves the coding model alone.
         let id = b.app.router.catalog().unwrap().of(Kind::Image).next().unwrap().id.clone();
@@ -2304,7 +2962,7 @@ mod tests {
         assert!(b.see().contains("1 of 1"), "{}", b.see());
         b.key(KeyCode::Enter);
         assert!(b.see().contains(&format!("Using {id} to make images")), "{}", b.see());
-        assert!(b.app.status.model.contains("best"));
+        assert!(b.app.v.status.model.contains("best"));
         assert_eq!(Config::load(b.app.router.home()).unwrap().presets.image, id);
         // Many characters into a full box, with drawing after each one.
         let t = Instant::now();
@@ -2327,8 +2985,8 @@ mod tests {
             b.key(KeyCode::Enter);
         };
         enter(&mut b, "hi");
-        b.until(|a| a.busy.is_none());
-        let session = b.app.status.session.clone();
+        b.until(|a| a.v.busy.is_none());
+        let session = b.app.v.status.session.clone();
         let saved = b.dir.join("home/keys.toml");
         let key = "tf_brand_new_key_123";
         for good in [false, true] {
@@ -2340,14 +2998,14 @@ mod tests {
             let s = b.see();
             assert!(s.contains("Paste your TensorFactory key") && s.contains(&"•".repeat(key.len())), "{s}");
             b.key(KeyCode::Enter);
-            b.until(|a| a.form.is_none() && a.busy.is_none());
+            b.until(|a| a.form.is_none() && a.v.busy.is_none());
             let s = b.see();
             assert!(s.contains(if good { "TensorFactory is ready" } else { "not accepted" }), "{s}");
             assert_eq!(std::fs::read_to_string(&saved).unwrap_or_default().contains(key), good);
         }
         // The same conversation goes on, also with a provider of one's own.
         enter(&mut b, "and now?");
-        b.until(|a| a.busy.is_none());
+        b.until(|a| a.v.busy.is_none());
         let s = b.see();
         assert!(s.contains("  hi") && s.contains("still here") && !s.contains(key), "{s}");
         enter(&mut b, "/login work");
@@ -2358,9 +3016,13 @@ mod tests {
         b.until(|a| a.picker.is_some());
         assert!(b.see().contains("work is ready"), "{}", b.see());
         enter(&mut b, "best");
-        b.until(|a| a.busy.is_none());
-        assert!(b.see().contains("Using work:t/best") || b.app.status.choice == "work:t/best", "{}", b.see());
-        assert_eq!((b.app.status.session.clone(), b.app.mode), (session, Mode::Ask));
+        b.until(|a| a.v.busy.is_none());
+        assert!(
+            b.see().contains("Using work:t/best") || b.app.v.status.choice == "work:t/best",
+            "{}",
+            b.see()
+        );
+        assert_eq!((b.app.v.status.session.clone(), b.app.mode), (session, Mode::Ask));
         enter(&mut b, "/login openai");
         b.key(KeyCode::Esc);
         assert!(b.app.form.is_none() && b.see().contains("ask"));
@@ -2382,7 +3044,7 @@ mod tests {
         let file = b.dir.join("app/a.txt");
         b.write("make it y");
         b.key(KeyCode::Enter);
-        b.until(|a| a.busy.is_none());
+        b.until(|a| a.v.busy.is_none());
         b.write("/btw why?");
         b.key(KeyCode::Enter);
         let end = Instant::now() + Duration::from_secs(10);
@@ -2396,7 +3058,7 @@ mod tests {
         }
         b.write("make it z");
         b.key(KeyCode::Enter);
-        b.until(|a| a.busy.is_none());
+        b.until(|a| a.v.busy.is_none());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "z\n");
         b.write("/context");
         b.key(KeyCode::Enter);
@@ -2410,7 +3072,7 @@ mod tests {
         b.key(KeyCode::Enter);
         assert!(b.see().contains("The conversation and the files"));
         b.key(KeyCode::Enter);
-        b.until(|a| a.busy.is_none());
+        b.until(|a| a.v.busy.is_none());
         let s = b.see();
         assert!(
             s.contains("first done") && s.contains("  edit   a.txt") && s.contains("Restored: a.txt"),

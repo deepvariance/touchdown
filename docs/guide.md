@@ -1,5 +1,44 @@
 # Guide
 
+## Keys
+
+| Key | What it does |
+|---|---|
+| `Enter` | send. You can also write while it works; it reads your message at the next step |
+| `Alt+Enter`, or `\` then `Enter` | new line |
+| `↑` `↓`, then `Enter` | choose one of the suggestions |
+| `←` `→` | switch between agents |
+| `Esc` | stop |
+| `Esc` `Esc` | go back to an earlier message |
+| `Shift+Tab` | change the mode |
+| `Ctrl+P` | hide or show the panel with tests and changed files |
+| `@file` | add a file or picture |
+| `/` | list the commands, such as `/model`, `/login`, `/diff`, `/undo`, `/skills` and `/help` |
+| Mouse wheel, `Page Up`, `Page Down` | scroll |
+| Drag with the mouse | copy text |
+| `Ctrl+D` | leave |
+
+There are three modes. In *Auto*, the default, it works alone and a second model checks risky steps. In *Ask* it shows you every change and command first. In *Plan* it only reads and plans.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `touchdown` | open the app in this project |
+| `touchdown "task"` | open the app and start with a task |
+| `touchdown run "task"` | do one task without the app |
+| `touchdown resume` | continue the last conversation |
+| `touchdown undo` | take back the last change |
+| `touchdown parallel "a" "b"` | several tasks at once |
+| `touchdown login [provider]` | add a provider, a key or web search. `logout` removes it |
+| `touchdown models [kind]` | list the models and their prices |
+| `touchdown check "npm test"` | set the command that tests this project |
+| `touchdown image`, `video`, `speak`, `music`, `transcribe` | make media |
+| `touchdown skills`, `plugin`, `mcp` | extend it |
+| `touchdown doctor` | check that everything is ready |
+
+`touchdown help` lists everything.
+
 ## The window
 
 Touchdown fills the terminal window and lays everything out again when you change its size. Scroll with the mouse wheel or `Page Up` and `Page Down`; drag to copy text. When you leave, your terminal looks as it did before, with one line that sums up the session. `touchdown resume` continues the conversation.
@@ -7,6 +46,30 @@ Touchdown fills the terminal window and lays everything out again when you chang
 Before the first message, and after a task, it offers a few next steps that fit the project. Choose one with the arrows and `Enter`, or ignore them and type.
 
 Once there is something to show, a panel at the right lists the tests that had to be fixed and the files that changed. The ball reaches the goal line only when the project's check passes. Click a file, or type `/diff name`, to see its whole change. `Ctrl+P` hides the panel; it then becomes one line above the text box, as it does in small windows.
+
+## Agents
+
+When a job has parts that do not need each other, Touchdown can build them at the same time. Just ask:
+
+```
+Write tests for the login, the search and the settings page. Use an agent for each.
+```
+
+You do not have to mention agents. If your request names several separate parts, it decides by itself whether splitting makes sense. `/parallel` followed by the job always splits it.
+
+Each agent works in its own copy of the project and gets a tab at the top.
+
+| In a tab | |
+|---|---|
+| `←` `→` with an empty text box, or a click | switch tabs |
+| Type and press `Enter` | tell this agent something. In the Main tab, everybody hears it |
+| `Esc` | stop only this agent. In the Main tab, `Esc` stops them all |
+
+When all are done, the work is combined and your tests run on the result. Then it appears in your folder as normal changes that are not committed yet, and `/undo` takes them all back. If the combined work fails its tests, or no longer fits because you changed the same lines, your folder stays as it is and the work is kept on a branch.
+
+This needs a git project. Several agents help most with a job that has large, separate parts. For a small one, a single agent is often just as quick.
+
+From the command line, `touchdown parallel "add tests for login" "translate the settings page"` does the same and commits the result. There, commit your own changes first.
 
 ## Going back
 
@@ -25,7 +88,7 @@ touchdown run --json "fix the failing test"     # one JSON object per line
 touchdown run --session last "now add a test"   # continue the newest conversation
 ```
 
-With `--json`, every line has a `type`: `start`, `text`, `tool`, `notice` or `result`. The last line is the result:
+With `--json`, every line has a `type`: `start`, `text`, `tool`, `agent`, `notice` or `result`. The last line is the result:
 
 ```json
 {"type":"result","outcome":"passed","text":"…","error":null,"files":["src/app.py"],"session":"…","model":"…","steps":3,"seconds":9.0,"cost_usd":0.0015,"tokens":{"input":6800,"cached":0,"output":410}}
@@ -66,14 +129,6 @@ Touchdown creates `.brain/` in your project. Git ignores it.
 | `rules.toml` | Your rules for this project, if you write any |
 
 `touchdown brain` shows what models are told. `touchdown brain forget` deletes it all. Secrets are never written there.
-
-## Parallel work
-
-```sh
-touchdown parallel "add tests for login" "translate the settings page"
-```
-
-Each agent works in its own copy of the project. Finished work is merged one piece at a time, an agent resolves conflicts, and the check runs on the result. Only then does it appear in your folder, as normal commits. If anything fails, your folder is untouched and the work is kept on a branch. You need a git project with no uncommitted changes.
 
 ## Your own rules
 

@@ -3,14 +3,18 @@
 use crate::TermEvent;
 use crate::picture::Picture;
 use std::collections::VecDeque;
+use std::path::Path;
 use std::sync::{Arc, Mutex, mpsc};
 use touchdown_core::connect::{self, Connected, Login};
+use touchdown_core::fetch::Found;
 use touchdown_core::ideas::{Facts, Idea};
 use touchdown_core::results::Checked;
 use touchdown_core::session::{Saved, Session};
 use touchdown_core::trust::{Trust, project_extras};
 use touchdown_core::ui::Status;
-use touchdown_core::{Agent, Answer, Event, Mode, Options, Outcome, Question, Router, Ui, config, parallel};
+use touchdown_core::{
+    Agent, Answer, Event, Home, Mode, Options, Outcome, Question, Router, Ui, config, parallel,
+};
 use touchdown_models::{Cancel, Message};
 
 pub enum Msg {
@@ -18,8 +22,8 @@ pub enum Msg {
     Agent(Event),
     Ask(Question, mpsc::Sender<Answer>),
     Ready(Ready),
-    /// The picture that a tool made, already small.
-    Picture(u64, Picture),
+    /// The picture that a tool made, already small. A helper's comes with its place in the crew.
+    Picture(Option<usize>, u64, Picture),
     /// The end of a turn, and the files that it changed.
     Done(Result<Outcome, String>, Vec<String>),
     /// What to offer on the start screen, and the last test result if it still holds.
@@ -35,6 +39,10 @@ pub enum Msg {
     Back(Vec<Message>, String),
     /// The answer to a side question.
     Aside(Result<String, String>),
+    /// Skills behind a link, to choose from.
+    Found(Result<Found, String>),
+    /// Whether the user turned on what the project brings.
+    Trusted(Result<bool, String>),
     Failed(String),
 }
 
@@ -59,7 +67,6 @@ pub enum Job {
     /// Before this message; true when files go back too.
     Rewind(String, bool),
     Resume(String),
-    Parallel(Vec<String>),
     Login(Login),
 }
 
@@ -68,12 +75,16 @@ pub struct Link(pub mpsc::Sender<Msg>);
 impl Ui for Link {
     fn event(&self, e: Event) {
         // Reading a large picture takes a moment, so it happens here and never holds up typing.
-        let m = match e {
-            Event::Picture { id, bytes } => match Picture::read(&bytes) {
-                Some(p) => Msg::Picture(id, p),
+        let (from, inner) = match &e {
+            Event::Member(i, e) => (Some(*i), &**e),
+            e => (None, e),
+        };
+        let m = match inner {
+            Event::Picture { id, bytes } => match Picture::read(bytes) {
+                Some(p) => Msg::Picture(from, *id, p),
                 None => return,
             },
-            e => Msg::Agent(e),
+            _ => Msg::Agent(e),
         };
         let _ = self.0.send(m);
     }
@@ -84,45 +95,31 @@ impl Ui for Link {
     }
 }
 
-/// Shows a parallel agent as one line instead of its whole output.
-struct Lane {
-    to: mpsc::Sender<Msg>,
-    id: u64,
-    name: String,
-}
-
-impl Ui for Lane {
-    fn event(&self, e: Event) {
-        let text = match e {
-            Event::ToolStart { title, .. } => title,
-            Event::Notice(n) => n,
-            Event::Thinking => "Thinking".into(),
-            _ => return,
-        };
-        let _ = self.to.send(Msg::Agent(Event::ToolProgress { id: self.id, text }));
-    }
-    fn ask(&self, q: &Question) -> Answer {
-        Link(self.to.clone()).ask(&Question { title: format!("{}: {}", self.name, q.title), ..q.clone() })
-    }
-}
-
 fn make(router: &Arc<Router>, cancel: &Cancel, link: &Arc<Link>, o: Options) -> Result<Agent, String> {
     let root = config::project_root(&o.dir)?;
-    if let Some(x) = project_extras(&root) {
-        let trust = Trust(router.home());
+    trust(router.home(), &root, &**link)?;
+    Agent::new(router.clone(), link.clone(), cancel.clone(), o)
+}
+
+/// Asks once for exactly what the project brings now. True when it is on.
+pub fn trust(home: &Home, root: &Path, ui: &dyn Ui) -> Result<bool, String> {
+    if let Some(x) = project_extras(root) {
+        let trust = Trust(home);
         if !trust.has(&x.name, &x.print) {
             let q = Question {
                 title: "Do you trust this project?".into(),
                 detail: x.summary.join("\n"),
                 reason: "It wants to do these things. Say no if you did not write or check it; everything else still works.".into(),
                 can_always: false,
+                from: None,
             };
-            if link.ask(&q) == Answer::Yes {
-                trust.set(&x.name, Some(&x.print))?;
+            if ui.ask(&q) != Answer::Yes {
+                return Ok(false);
             }
+            trust.set(&x.name, Some(&x.print))?;
         }
     }
-    Agent::new(router.clone(), link.clone(), cancel.clone(), o)
+    Ok(true)
 }
 
 fn ready(a: &Agent) -> Ready {
@@ -218,6 +215,7 @@ pub fn spawn(router: Arc<Router>, o: Options, cancel: Cancel, tx: mpsc::Sender<M
                             save,
                             brief,
                             servers: vec![],
+                            from: None,
                         };
                         if save {
                             match Agent::new(router.clone(), link.clone(), cancel.clone(), o) {
@@ -281,6 +279,7 @@ pub fn spawn(router: Arc<Router>, o: Options, cancel: Cancel, tx: mpsc::Sender<M
                         save,
                         brief,
                         servers: vec![],
+                        from: None,
                     };
                     match make(&router, &cancel, &link, o) {
                         Ok(a) => {
@@ -289,10 +288,6 @@ pub fn spawn(router: Arc<Router>, o: Options, cancel: Cancel, tx: mpsc::Sender<M
                         }
                         Err(e) => Msg::Say(Err(e)),
                     }
-                }
-                Job::Parallel(goals) => {
-                    cancel.reset();
-                    Msg::Say(lanes(&router, &cancel, &tx, agent.root(), &goals))
                 }
             };
             if tx.send(answer).is_err() {
@@ -303,81 +298,9 @@ pub fn spawn(router: Arc<Router>, o: Options, cancel: Cancel, tx: mpsc::Sender<M
     jobs
 }
 
-fn lanes(
-    router: &Arc<Router>,
-    cancel: &Cancel,
-    tx: &mpsc::Sender<Msg>,
-    root: &std::path::Path,
-    goals: &[String],
-) -> Result<String, String> {
-    const FIRST: u64 = 1 << 40;
-    let name = |i: usize| if i < goals.len() { format!("Agent {}", i + 1) } else { "Combining".to_string() };
-    let start = |i: usize, title: String| Event::ToolStart {
-        id: FIRST + i as u64,
-        title,
-        name: "agent".into(),
-        path: None,
-    };
-    for (i, g) in goals.iter().enumerate() {
-        let _ = tx.send(Msg::Agent(start(i, format!("{} {g}", name(i)))));
-    }
-    let make = |i: usize| -> Arc<dyn Ui> {
-        if i == goals.len() {
-            let _ = tx.send(Msg::Agent(start(i, name(i))));
-        }
-        Arc::new(Lane { to: tx.clone(), id: FIRST + i as u64, name: name(i) })
-    };
-    let r = parallel::run(router.clone(), &make, cancel, root, goals);
-    for i in 0..=goals.len() {
-        let (ok, summary) = match &r {
-            Ok(r) => match r.pieces.get(i) {
-                Some(p) => describe(p),
-                None if r.pieces.iter().any(|p| p.changed && p.left_on.is_none()) => {
-                    (r.check != Some(false), "merged".into())
-                }
-                None => continue,
-            },
-            Err(_) => (false, "stopped".into()),
-        };
-        let title = goals.get(i).map_or(name(i), |g| format!("{} {g}", name(i)));
-        let _ = tx.send(Msg::Agent(Event::ToolEnd {
-            id: FIRST + i as u64,
-            title,
-            ok,
-            summary,
-            diff: vec![],
-            output: String::new(),
-            change: None,
-        }));
-    }
-    let r = r?;
-    if r.placed {
-        return Ok("The combined work is in your project as new commits.".into());
-    }
-    match r.branch {
-        Some(b) => Err(format!(
-            "The combined work was not placed in your folder{}. It is on the branch {b}.",
-            if r.check == Some(false) { " because its check fails" } else { "" }
-        )),
-        None => Err("Nothing was merged.".into()),
-    }
-}
-
 /// One finished piece of parallel work, in a few words.
 pub fn describe(p: &parallel::Piece) -> (bool, String) {
-    let (ok, mut text) = match &p.result {
-        Ok(Outcome::Passed) => (true, "check passed".to_string()),
-        Ok(Outcome::Finished) => (true, "finished".into()),
-        Ok(Outcome::Failing) => (false, "its check still fails".into()),
-        Ok(Outcome::Stopped) => (false, "stopped".into()),
-        Err(e) => (false, e.clone()),
-    };
-    if let Some(b) = &p.left_on {
-        text += &format!("; not merged, kept on {b}");
-    } else if !p.changed {
-        text += ", no changes";
-    }
-    (ok && p.left_on.is_none(), text)
+    p.words()
 }
 
 pub fn next_mode(m: Mode) -> Mode {

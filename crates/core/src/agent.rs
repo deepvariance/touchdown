@@ -13,10 +13,10 @@ use crate::trust::{Trust, project_extras};
 use crate::ui::{Event, Status, Ui};
 use crate::{Result, mcp, plugins, prompt, sandbox, skills};
 use serde_json::json;
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, RwLock};
 use touchdown_brain::Brain;
 use touchdown_models::media::{base64, sniff};
 use touchdown_models::{Cancel, Delta, ErrorKind, Image, Message, Reply, Request, ToolSpec, Usage};
@@ -35,6 +35,22 @@ pub struct Options {
     pub brief: bool,
     /// Tool servers on top of the user's own, for example from an editor.
     pub servers: Vec<mcp::ServerConfig>,
+    /// Set for a helper: what it takes over from the agent that started it.
+    pub from: Option<Lead>,
+}
+
+/// A helper works by the rules of the agent that started it, although it sees another folder.
+#[derive(Clone)]
+pub struct Lead {
+    /// Shared, so a change of mode counts for helpers at once.
+    pub mode: Arc<RwLock<Mode>>,
+    /// The user's own words. A helper's task was written by a model and must not count as the user's wish.
+    pub request: String,
+    pub rules: Rules,
+    /// The project's own tools, hooks and skills were accepted.
+    pub trusted: bool,
+    /// The model or preset.
+    pub choice: String,
 }
 
 impl Options {
@@ -47,6 +63,7 @@ impl Options {
             save: true,
             brief: true,
             servers: vec![],
+            from: None,
         }
     }
 }
@@ -66,9 +83,11 @@ pub struct Agent {
     pub tools: Arc<Tools>,
     pub choice: String,
     pub usage: Usage,
+    /// Dollars for `usage`.
+    pub cost: f64,
     pub steps: usize,
     /// Messages typed while the agent works; read before the next step.
-    pub inbox: Arc<Mutex<VecDeque<String>>>,
+    pub inbox: crate::ui::Inbox,
     system: String,
     history: Vec<Message>,
     session: Session,
@@ -83,6 +102,8 @@ pub struct Agent {
     /// Files and pictures that come with the next request, for example from an editor.
     pub attached: (String, Vec<Image>),
     greeted: bool,
+    /// Skills that the model knows about.
+    told: Vec<String>,
 }
 
 /// Why the conversation gets shorter.
@@ -108,7 +129,10 @@ impl Agent {
         brain.refresh().map_err(|e| format!("could not read the project: {e}"))?;
 
         // A project's own programs and skills stay off until the user accepts them.
-        let trusted = project_extras(&root).is_none_or(|x| Trust(&home).has(&x.name, &x.print));
+        let trusted = match &o.from {
+            Some(l) => l.trusted,
+            None => project_extras(&root).is_none_or(|x| Trust(&home).has(&x.name, &x.print)),
+        };
         let plugins = plugins::installed(&home);
         for p in plugins.iter().filter(|p| !p.accepted) {
             ui.event(Event::Notice(format!(
@@ -116,17 +140,16 @@ impl Agent {
                 p.name
             )));
         }
-        let mut lists = vec![skills::find(&home.path("skills"))];
-        lists.extend(plugins.iter().filter(|p| p.accepted).map(|p| skills::find(&p.folder.join("skills"))));
         let mut servers = mcp::read(&home.path("mcp.json"))?;
         servers.extend(o.servers);
         let mut hook_list = hooks::read(&home.path("hooks.json"), false)?;
         if trusted {
             hook_list.extend(hooks::read(&root.join(".touchdown/hooks.json"), true)?);
-            lists.push(skills::in_project(&root));
             servers.extend(mcp::read(&root.join(".mcp.json"))?);
         }
-        let skills = skills::merge(lists);
+        let skills = skills::all(&home, &root, trusted);
+        // Helpers need a git project, and do not start helpers of their own.
+        let crew = o.from.is_none() && root.join(".git").exists();
         let (servers, failed) = mcp::start_all(&servers, &root);
         failed.into_iter().for_each(|f| ui.event(Event::Notice(format!("Tool server not started. {f}"))));
 
@@ -154,6 +177,7 @@ impl Agent {
             skills: &skills,
             sandbox: sandbox::available(),
             media,
+            crew,
         }));
         let (session, system, history) = match &o.resume {
             Some(id) => Session::open(brain.dir(), id)?,
@@ -162,19 +186,26 @@ impl Agent {
         };
         // Rules in the project itself would let a stranger's code allow things, so they live in `.brain`.
         let rules = router.config.read().unwrap().rules.clone();
-        let rules = rules.and(Rules::read(&brain.dir().join("rules.toml"))?);
+        let rules = match &o.from {
+            Some(l) => l.rules.clone(),
+            None => rules.and(Rules::read(&brain.dir().join("rules.toml"))?),
+        };
+        let mode = o.from.as_ref().map_or_else(|| Arc::new(RwLock::new(o.mode)), |l| l.mode.clone());
         let asked = Session::points(brain.dir(), &session.id).into_iter().map(|p| p.text).collect();
         let hooks = Hooks { list: hook_list, session: session.id.clone().into(), root: root.clone() };
         let undo_folder = home.path("undo").join(crate::trust::fingerprint_text(&root.to_string_lossy()));
         let tools = Tools::new(Setup {
-            undo: Checkpoints::open(&root, &undo_folder).map(Arc::new),
+            // A helper's copy is thrown away, so there is nothing to undo in it.
+            undo: o.from.is_none().then(|| Checkpoints::open(&root, &undo_folder).map(Arc::new)).flatten(),
             root,
             brain,
             router: router.clone(),
             redactor,
             ui,
             cancel,
-            mode: o.mode,
+            mode,
+            crew,
+            lead: o.from.as_ref().map(|l| l.request.clone()),
             skills,
             servers,
             plugins,
@@ -183,12 +214,19 @@ impl Agent {
             hooks,
             rules,
         })?;
-        let choice = router.config.read().unwrap().model.clone();
+        // An old conversation may not know the skills that were added since.
+        let told = tools.skills().into_iter().map(|s| s.name);
+        let told = told.filter(|n| system.contains(&format!("\n- {n}: "))).collect();
+        let choice = match o.from {
+            Some(l) => l.choice,
+            None => router.config.read().unwrap().model.clone(),
+        };
         Ok(Agent {
             undo: tools.undo.clone(),
             tools: Arc::new(tools),
             choice,
             usage: Usage::default(),
+            cost: 0.0,
             steps: 0,
             inbox: Default::default(),
             system,
@@ -201,6 +239,7 @@ impl Agent {
             changed: vec![],
             attached: Default::default(),
             greeted: false,
+            told,
         })
     }
 
@@ -295,6 +334,7 @@ impl Agent {
             input: self.usage.input,
             cached: self.usage.cached,
             output: self.usage.output,
+            own: self.cost,
         }
     }
 
@@ -333,7 +373,8 @@ impl Agent {
     pub fn turn(&mut self, input: &str) -> Result<Outcome> {
         self.level = Level::Balanced;
         self.tools.refused.store(0, Ordering::Relaxed);
-        *self.tools.request.lock().unwrap() = input.into();
+        *self.tools.request.lock().unwrap() = self.tools.lead.clone().unwrap_or(input.into());
+        *self.tools.choice.lock().unwrap() = self.choice.clone();
         self.tools.unchecked.store(false, Ordering::Relaxed);
         self.tools.self_checked.store(false, Ordering::Relaxed);
         self.changed.clear();
@@ -358,7 +399,16 @@ impl Agent {
         let (text, mut images) = self.attach(input);
         let more = std::mem::take(&mut self.attached);
         images.extend(more.1);
-        let text = text + &more.0;
+        let mut text = text + &more.0;
+        if self.tools.specs.iter().any(|t| t.name == "start_agents") {
+            text += &prompt::split_note(input);
+        }
+        self.tools.refresh_skills();
+        let new: Vec<_> = self.tools.skills().into_iter().filter(|s| !self.told.contains(&s.name)).collect();
+        if !new.is_empty() {
+            text += &prompt::skill_note(&new);
+            self.told.extend(new.into_iter().map(|s| s.name));
+        }
         let words = self.tools.redactor.clean(input);
         let id = self.session.turn(&words);
         self.asked.push(words);
@@ -544,6 +594,7 @@ impl Agent {
             detail: format!("Your limit is {}. Yes allows the same amount again.", d(limit)),
             reason: String::new(),
             can_always: false,
+            from: None,
         };
         match self.tools.ui.ask(&q) {
             crate::Answer::No(_) => Err(format!("Stopped at your spending limit of {}.", d(limit))),
@@ -614,6 +665,7 @@ impl Agent {
             r => r?,
         };
         self.usage += reply.usage;
+        self.cost += t.info.cost(&reply.usage);
         self.context_used = reply.usage.input + reply.usage.output;
         if !self.warned && t.info.token_price.is_none() && !t.provider.is_tensorfactory() {
             self.warned = true;

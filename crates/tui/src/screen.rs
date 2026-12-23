@@ -37,8 +37,21 @@ pub struct Screen<W: Write> {
     page: Vec<String>,
     cursor: Spot,
     entered: bool,
+    /// Lines above everything else, for the tabs.
+    pub top: usize,
     /// Text marked with the mouse: where it began and where it ends, as row and column.
     mark: Option<(Spot, Spot)>,
+}
+
+/// A conversation that is not on the screen now.
+#[derive(Default)]
+pub struct Page {
+    log: Vec<Part>,
+    count: usize,
+    up: usize,
+    side: usize,
+    /// The window it was laid out for.
+    window: Spot,
 }
 
 impl<W: Write> Screen<W> {
@@ -56,7 +69,22 @@ impl<W: Write> Screen<W> {
             page: vec![],
             cursor: (0, 0),
             entered: false,
+            top: 0,
             mark: None,
+        }
+    }
+
+    /// Shows another conversation and puts the one that was here into `page`.
+    pub fn swap(&mut self, page: &mut Page) {
+        let window = (self.full, self.rows);
+        std::mem::swap(&mut self.log, &mut page.log);
+        std::mem::swap(&mut self.count, &mut page.count);
+        std::mem::swap(&mut self.up, &mut page.up);
+        std::mem::swap(&mut self.side, &mut page.side);
+        let before = std::mem::replace(&mut page.window, window);
+        self.cols = self.full.saturating_sub(self.side).max(20);
+        if before != window {
+            self.lay_out();
         }
     }
 
@@ -134,15 +162,18 @@ impl<W: Write> Screen<W> {
         footer: &[String],
         cursor: Spot,
         side: &[String],
+        tabs: &[String],
     ) {
-        let skip = footer.len().saturating_sub(self.rows);
+        self.top = tabs.len();
+        let rows = self.rows - self.top;
+        let skip = footer.len().saturating_sub(rows);
         let footer = &footer[skip..];
-        let space = self.rows - footer.len();
+        let space = rows - footer.len();
         let total = head.len() + self.count + live.len();
         self.up = self.up.min(total.saturating_sub(space));
 
         let mut page: Vec<String> = Vec::with_capacity(self.rows);
-        if self.log.is_empty() && head.len() + live.len() <= space {
+        if self.log.is_empty() && tabs.is_empty() && head.len() + live.len() <= space {
             // Nothing said yet: the start screen stands in the middle.
             let wide = head.iter().map(|l| width(l)).max().unwrap_or(0);
             let left = " ".repeat(self.cols.saturating_sub(wide + 2) / 2);
@@ -164,7 +195,7 @@ impl<W: Write> Screen<W> {
         page.extend(footer.iter().cloned());
         let mut page: Vec<String> = page.iter().map(|l| fit(l, self.cols)).collect();
         for (row, from, to) in self.marked() {
-            if let Some(l) = page.get_mut(row) {
+            if let Some(l) = row.checked_sub(self.top).and_then(|r| page.get_mut(r)) {
                 *l = cut(l, from, to).0;
             }
         }
@@ -180,7 +211,12 @@ impl<W: Write> Screen<W> {
         } else {
             self.page = page.clone();
         }
-        let row = (space + cursor.0.saturating_sub(skip)).min(self.rows - 1);
+        if self.top > 0 {
+            let tabs: Vec<String> = tabs.iter().map(|l| fit(l, self.full)).collect();
+            self.page.splice(0..0, tabs.iter().cloned());
+            page.splice(0..0, tabs);
+        }
+        let row = (self.top + space + cursor.0.saturating_sub(skip)).min(self.rows - 1);
         let cursor = (row, cursor.1.min(self.cols - 1));
         if page == self.frame && cursor == self.cursor {
             return;
@@ -283,26 +319,26 @@ mod tests {
         let mut t = vt100::Parser::new(size(8), size(30), 0);
         t.process(b"old text");
         let mut s = Screen::new(Vec::new(), (30, 8));
-        s.draw(&["LOGO".into()], &[], &footer("a"), (1, 3), &[]);
+        s.draw(&["LOGO".into()], &[], &footer("a"), (1, 3), &[], &[]);
         let c = see(&mut s, &mut t);
         assert!(!c.contains("old text") && c.contains("            LOGO"), "{c}");
         assert_eq!(t.screen().cursor_position(), (7, 3));
-        s.draw(&["LOGO".into()], &[], &footer("ab"), (1, 4), &[]);
+        s.draw(&["LOGO".into()], &[], &footer("ab"), (1, 4), &[], &[]);
         assert!(s.out.len() < 60, "typing sends little: {}", s.out.len());
         for i in 0..20 {
             s.text("", &format!("line {i}"));
         }
-        s.draw(&["LOGO".into()], &["working".into()], &footer(""), (1, 2), &[]);
+        s.draw(&["LOGO".into()], &["working".into()], &footer(""), (1, 2), &[], &[]);
         assert_eq!(see(&mut s, &mut t), "line 15\nline 16\nline 17\nline 18\nline 19\nworking\n---\n> ");
         // Reading further up is not disturbed by news.
         s.scroll(4);
-        s.draw(&[], &[], &footer(""), (1, 2), &[]);
+        s.draw(&[], &[], &footer(""), (1, 2), &[], &[]);
         assert!(see(&mut s, &mut t).starts_with("line 10\n"));
         s.text("", "line 20");
-        s.draw(&[], &[], &footer(""), (1, 2), &[]);
+        s.draw(&[], &[], &footer(""), (1, 2), &[], &[]);
         assert!(see(&mut s, &mut t).starts_with("line 10\n"));
         s.scroll(500);
-        s.draw(&["LOGO".into()], &[], &footer(""), (1, 2), &[]);
+        s.draw(&["LOGO".into()], &[], &footer(""), (1, 2), &[], &[]);
         assert!(see(&mut s, &mut t).starts_with("LOGO\nline 0\n"));
         s.finish(Some("bye".into()));
         let c = see(&mut s, &mut t);
@@ -317,7 +353,7 @@ mod tests {
         for (cols, rows) in [(40, 10), (24, 6), (60, 20), (21, 4)] {
             s.resize(cols, rows);
             t.screen_mut().set_size(size(rows), size(cols));
-            s.draw(&[], &[], &footer("hi"), (1, 4), &[]);
+            s.draw(&[], &[], &footer("hi"), (1, 4), &[], &[]);
             let c = see(&mut s, &mut t);
             assert!(c.ends_with("---\n> hi"), "{c}");
             assert_eq!(t.screen().cursor_position(), (rows - 1, 4));
@@ -332,14 +368,14 @@ mod tests {
         let mut s = Screen::new(Vec::new(), (40, 5));
         s.text("", "one two three four five six seven");
         s.set_side(18);
-        s.draw(&[], &[], &footer(""), (1, 2), &["PANEL".into()]);
+        s.draw(&[], &[], &footer(""), (1, 2), &["PANEL".into()], &[]);
         let c = see(&mut s, &mut t);
         assert!(c.lines().next().unwrap().ends_with("│  PANEL"), "{c}");
         s.mark_from((0, 0));
         s.mark_to((1, 39));
         assert_eq!(s.marked_text().unwrap(), "one two three\n  four five six");
         s.set_side(0);
-        s.draw(&[], &[], &footer(""), (1, 2), &[]);
+        s.draw(&[], &[], &footer(""), (1, 2), &[], &[]);
         assert!(see(&mut s, &mut t).starts_with("one two three four five six seven\n"));
     }
 
@@ -348,12 +384,12 @@ mod tests {
         let mut s = Screen::new(Vec::new(), (30, 6));
         s.text("", "hello \x1b[1mbig\x1b[0m world");
         s.text("", "second");
-        s.draw(&[], &[], &footer(""), (1, 2), &[]);
+        s.draw(&[], &[], &footer(""), (1, 2), &[], &[]);
         assert_eq!(s.marked_text(), None);
         s.mark_from((1, 2));
         s.mark_to((0, 6));
         assert_eq!(s.marked_text().unwrap(), "big world\nsec");
-        s.draw(&[], &[], &footer(""), (1, 2), &[]);
+        s.draw(&[], &[], &footer(""), (1, 2), &[], &[]);
         let mut t = vt100::Parser::new(size(6), size(30), 0);
         t.process(&s.out);
         let marked = |r, c| t.screen().cell(r, c).unwrap().inverse();

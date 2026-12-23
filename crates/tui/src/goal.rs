@@ -71,14 +71,8 @@ impl Goal {
         }
     }
 
-    /// The field: a ball on its way to the goal line at the right.
     pub fn field(&self, cols: usize) -> String {
-        let n = cols.saturating_sub(1).max(2);
-        if self.last.as_ref().is_some_and(|l| l.ok) {
-            return green(&("━".repeat(n) + "┃"));
-        }
-        let at = (self.fixed() * (n - 1)).checked_div(self.needs.len()).unwrap_or(0).min(n - 2);
-        format!("{}{}{}", accent(&"━".repeat(at)), bold("●"), dim(&("─".repeat(n - at - 1) + "┃")))
+        field(self.fixed(), self.needs.len(), self.last.as_ref().is_some_and(|l| l.ok), cols)
     }
 
     /// Each test that had to be fixed, the open ones first.
@@ -95,6 +89,16 @@ impl Goal {
         }
         all
     }
+}
+
+/// The field: a ball on its way to the goal line at the right.
+pub fn field(done: usize, of: usize, over: bool, cols: usize) -> String {
+    let n = cols.saturating_sub(1).max(2);
+    if over {
+        return green(&("━".repeat(n) + "┃"));
+    }
+    let at = (done * (n - 1)).checked_div(of).unwrap_or(0).min(n - 2);
+    format!("{}{}{}", accent(&"━".repeat(at)), bold("●"), dim(&("─".repeat(n - at - 1) + "┃")))
 }
 
 pub fn passed(c: &Checked) -> String {

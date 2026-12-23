@@ -42,6 +42,17 @@ TENSORFACTORY_API_KEY=... python3 bench/compare.py --agents touchdown,pi,opencod
 
 The agents run commands on your computer without asking during this test.
 
+## One agent or several?
+
+One job with six separate modules to write in JavaScript, with 37 tests. Six runs each way, mixed together, same model. All twelve runs passed every test.
+
+| | Median time | Fastest | Slowest | Median cost |
+|---|---|---|---|---|
+| Six agents at once | **38 s** | 26 s | 59 s | $0.031 |
+| One agent | 53 s | 37 s | 128 s | $0.031 |
+
+The job was made for splitting, so this is close to the best case. On a smaller job with three modules, several agents were not faster in our earlier tries. Single runs vary a lot either way.
+
 ## Does `.brain` help?
 
 First version, 3 tasks, one run each: with the project summary, `auto` needed 4.0 steps instead of 5.0 and 8.7 s instead of 11.6 s; `best` 4.7 instead of 6.3. The cheap model at that time showed no gain. These are small projects and single runs, so treat it as a hint. To repeat: `touchdown bench bench/tasks --compare-brain --runs 5`.

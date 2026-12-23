@@ -40,6 +40,12 @@ impl Args {
                 a.words.extend(it);
                 break;
             }
+            // The rest belongs to a line copied from a website.
+            if a.words == ["skills", "add"] {
+                a.words.push(w);
+                a.words.extend(it);
+                break;
+            }
             let long = match w.as_str() {
                 "-m" => "model",
                 "-C" => "dir",
