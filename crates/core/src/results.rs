@@ -16,6 +16,47 @@ pub struct Checked {
     pub failed: Vec<String>,
     /// Seconds since 1970.
     pub time: u64,
+    /// Failed once and passed when the same code was tested again.
+    pub flaky: Vec<String>,
+    /// The files that were tested, as an id of the undo store. Known only for runs that failed.
+    pub tree: Option<String>,
+}
+
+/// What the agent learns from one run of the project's check.
+#[derive(Debug, Default)]
+pub struct Check {
+    pub ok: bool,
+    /// It was stopped at the time limit, so nobody knows whether it would pass.
+    pub timed_out: bool,
+    pub text: String,
+    /// What running it again showed about a failure, for the model.
+    pub hint: String,
+    pub failed: Vec<String>,
+}
+
+/// The same check for these tests only, where the test tool can do that and the command is a plain one.
+pub fn only(line: &str, failed: &[String]) -> Option<String> {
+    static PYTEST: OnceLock<Regex> = OnceLock::new();
+    let line = line.trim();
+    if failed.is_empty() || failed.len() > 50 || line.contains(|c: char| ";&|<>$`#()\\\n".contains(c)) {
+        return None;
+    }
+    let names = |f: &dyn Fn(&str) -> String| failed.iter().map(|n| f(n)).collect::<Vec<_>>();
+    if PYTEST.get_or_init(|| Regex::new(r"^(\S*python[\d.]* -m )?pytest\b").unwrap()).is_match(line) {
+        return Some(format!("{line} {}", names(&|n| crate::text::quote(n)).join(" ")));
+    }
+    let words: Vec<&str> = line.split_whitespace().collect();
+    match words[..] {
+        ["cargo", "test", ..] if !words.contains(&"--") => {
+            Some(format!("{line} -- --exact {}", names(&|n| crate::text::quote(n)).join(" ")))
+        }
+        ["go", "test", ..] if !words.iter().any(|w| w.trim_start_matches('-').starts_with("run")) => {
+            let mut tests = names(&|n| regex::escape(n.split('/').next().unwrap_or(n)));
+            tests.dedup();
+            Some(format!("{line} -count=1 -run {}", crate::text::quote(&format!("^({})$", tests.join("|")))))
+        }
+        _ => None,
+    }
 }
 
 fn number(re: &'static str, text: &str, cell: &'static OnceLock<Regex>) -> Option<u32> {
@@ -75,7 +116,7 @@ fn failed(text: &str) -> Vec<String> {
 /// The exit code decides; the text only adds details.
 pub fn read(ok: bool, text: &str) -> Checked {
     let failed = if ok { vec![] } else { failed(text) };
-    Checked { ok, passed: passed(text), failed, time: crate::session::now() }
+    Checked { ok, passed: passed(text), failed, time: crate::session::now(), ..Checked::default() }
 }
 
 /// `tests/test_a.py::TestLogin::test_logout[1]` is `logout[1]` in a list where room is short.
@@ -101,6 +142,30 @@ impl Checked {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn runs_only_the_tests_that_failed() {
+        let one = |line: &str, n: &str| only(line, &[n.to_string()]);
+        let id = "tests/test_a.py::test_x[a b]";
+        assert_eq!(
+            one(".venv/bin/python -m pytest -q", id).unwrap(),
+            format!(".venv/bin/python -m pytest -q {}", crate::text::quote(id))
+        );
+        assert_eq!(
+            one("cargo test -q", "a::bad").unwrap(),
+            format!("cargo test -q -- --exact {}", crate::text::quote("a::bad"))
+        );
+        assert_eq!(
+            one("go test ./...", "TestA/big").unwrap(),
+            format!("go test ./... -count=1 -run {}", crate::text::quote("^(TestA)$"))
+        );
+        // Where that is not sure to work, the whole check runs instead.
+        for line in ["npm test", "pytest && ruff check", "cargo test -- --nocapture", "go test -run A ./..."]
+        {
+            assert_eq!(one(line, "a"), None, "{line}");
+        }
+        assert_eq!(only("pytest", &[]), None);
+    }
 
     #[test]
     fn reads_the_common_test_tools() {

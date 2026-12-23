@@ -188,7 +188,13 @@ mod tests {
     use super::*;
 
     fn run(ok: bool, failed: &[&str]) -> Checked {
-        Checked { ok, passed: Some(9), failed: failed.iter().map(|s| s.to_string()).collect(), time: 1 }
+        Checked {
+            ok,
+            passed: Some(9),
+            failed: failed.iter().map(|s| s.to_string()).collect(),
+            time: 1,
+            ..Checked::default()
+        }
     }
     fn ball(g: &Goal) -> usize {
         let f = cut(&g.field(21), 0, 99).1;

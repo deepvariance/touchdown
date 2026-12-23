@@ -299,13 +299,18 @@ impl Work<'_> {
             report.check = Some(true);
         } else {
             let mut a = self.agent(n, self.cancel, &total)?;
-            if let Some((mut ok, output)) = a.tools.run_check() {
+            if let Some(check) = a.tools.run_check() {
+                let (mut ok, output) = (check.ok, check.text);
                 let mut old = None;
-                if !ok {
+                if check.timed_out {
+                    a.tools.ui.event(Event::Notice(
+                        "The check did not finish in time, so the combined work is not tested.".into(),
+                    ));
+                } else if !ok {
                     old = self.failed_before(place, start)?;
                     report.old_failure = nothing_new(&old, &output);
                 }
-                if !ok && !report.old_failure {
+                if !ok && !check.timed_out && !report.old_failure {
                     a.tools.ui.event(Event::Notice("The combined work fails its check. Fixing it.".into()));
                     let goals: Vec<&str> = self.tasks.iter().map(|t| t.0.as_str()).collect();
                     let leave = match &old {
@@ -325,10 +330,10 @@ impl Work<'_> {
                     commit_all(place, &total, "Fix problems after merging")?;
                     ok = matches!(done, Ok(Outcome::Passed));
                     if !ok && old.is_some() && matches!(done, Ok(Outcome::Failing | Outcome::Finished)) {
-                        report.old_failure = a.tools.run_check().is_some_and(|(_, o)| nothing_new(&old, &o));
+                        report.old_failure = a.tools.run_check().is_some_and(|c| nothing_new(&old, &c.text));
                     }
                 }
-                report.check = (!report.old_failure).then_some(ok);
+                report.check = (!report.old_failure && !check.timed_out).then_some(ok);
             }
         }
         let commit = git(&total, &["rev-parse", "HEAD"])?;
@@ -344,8 +349,8 @@ impl Work<'_> {
             self.cancel.clone(),
             (self.options)(usize::MAX, &dir),
         )?;
-        let old = a.tools.run_check().filter(|(ok, _)| !ok);
-        Ok(old.map(|(_, output)| crate::results::read(false, &output).failed))
+        let old = a.tools.run_check().filter(|c| !c.ok && !c.timed_out);
+        Ok(old.map(|c| c.failed))
     }
 
     /// Merges one piece. If it conflicts, an agent resolves it; if that fails, nothing is merged.

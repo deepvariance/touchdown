@@ -7,12 +7,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Mutex;
 
 const SKIP: &str = ".env\n.env.*\n.brain\nnode_modules\ntarget/\n.venv\nvenv/\n__pycache__/\ndist/\nbuild/\n.next/\n.gradle/\n*.pem\n*.key\n.DS_Store\n";
 
 pub struct Checkpoints {
     root: PathBuf,
     store: PathBuf,
+    /// Git allows one save at a time.
+    saving: Mutex<()>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -28,7 +31,7 @@ pub struct Turn {
 impl Checkpoints {
     /// `None` when git is missing.
     pub fn open(root: &Path, folder: &Path) -> Option<Checkpoints> {
-        let c = Checkpoints { root: root.into(), store: folder.join("undo.git") };
+        let c = Checkpoints { root: root.into(), store: folder.join("undo.git"), saving: Mutex::new(()) };
         if !c.store.join("HEAD").exists() {
             fs::create_dir_all(&c.store).ok()?;
             c.git(&["init", "-q"]).ok()?;
@@ -62,6 +65,7 @@ impl Checkpoints {
 
     /// Saves the project as it is now and returns its id.
     pub fn save(&self) -> Result<String> {
+        let _one = self.saving.lock().unwrap();
         self.git(&["add", "-A", "--ignore-errors", "."]).or_else(|e| {
             // One unreadable file should not turn undo off.
             if e.contains("adding files failed") || e.contains("Permission denied") {

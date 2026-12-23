@@ -190,6 +190,8 @@ pub struct Config {
     pub spend_limit_usd: f64,
     /// How many times a failing check is sent back to the model.
     pub max_fix_rounds: u32,
+    /// The check is stopped after this many minutes.
+    pub check_minutes: f64,
     pub presets: Presets,
     pub providers: BTreeMap<String, ProviderConfig>,
     #[serde(skip_serializing_if = "Rules::is_empty")]
@@ -229,6 +231,7 @@ impl Default for Config {
             mode: Mode::Auto,
             spend_limit_usd: 5.0,
             max_fix_rounds: 8,
+            check_minutes: 15.0,
             presets: Presets::default(),
             providers: BTreeMap::new(),
             rules: Rules::default(),

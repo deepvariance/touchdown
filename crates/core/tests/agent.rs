@@ -565,3 +565,101 @@ fn web_pages_need_the_users_word() {
     assert!(r[1].contains("sends data out"), "{r:?}");
     assert_eq!(seen.lock().unwrap().len(), 1);
 }
+
+/// Stands in for pytest: `mode` decides what fails, and every run is written down.
+const PYTEST: &str = r#"import os, sys
+mode = open("mode").read().strip()
+few = any("::" in a for a in sys.argv)
+runs = open("runs.log").read().split() if os.path.exists("runs.log") else []
+open("runs.log", "a").write("few\n" if few else "all\n")
+if mode == "slow":
+    import time; time.sleep(30)
+bad = {"flaky": not runs, "real": "ok" not in open("a.py").read(), "shared": not few}[mode]
+if bad:
+    print("FAILED test_a.py::test_a - broken\n1 failed, 2 passed in 0.01s"); sys.exit(1)
+print("3 passed in 0.01s")
+"#;
+
+fn pytest(mode: &'static str, answers: Vec<Reply>) -> (Bed, Agent) {
+    let b = Bed::script(&[("pytest.py", PYTEST), ("mode", mode), ("a.py", "one\n")], answers);
+    let a = b.agent_with(|o| o.check = Some("python3 -m pytest -q".into()));
+    (b, a)
+}
+
+fn heard(b: &Bed, chat: usize) -> String {
+    b.chats()[chat]["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap().into()
+}
+
+#[test]
+fn a_flaky_test_costs_no_tokens() {
+    let (b, mut a) = pytest("flaky", vec![edit("a.py", "one", "two"), Reply::text("Done.")]);
+    assert_eq!(a.turn("change it").unwrap(), Outcome::Passed);
+    assert_eq!(b.read("runs.log"), "all\nfew\nall\n");
+    assert_eq!(b.chats().len(), 2, "the model never hears of it");
+    let events = b.ui.events.lock().unwrap();
+    assert!(events.iter().any(|e| matches!(e, Event::Notice(n) if n.contains("Flaky: test_a.py::test_a"))));
+    let seen: Vec<_> =
+        events.iter().filter_map(|e| if let Event::Checked(c) = e { Some(c) } else { None }).collect();
+    assert!(seen.len() == 1 && seen[0].ok && seen[0].flaky == ["test_a.py::test_a"], "{seen:?}");
+}
+
+#[test]
+fn a_real_failure_is_looked_at_twice_only_once() {
+    let answers = vec![
+        edit("a.py", "one", "two"),
+        Reply::text("Done."),
+        edit("a.py", "two", "three"),
+        Reply::text("Now?"),
+        edit("a.py", "three", "ok"),
+        Reply::text("Now."),
+    ];
+    let (b, mut a) = pytest("real", answers);
+    assert_eq!(a.turn("change it").unwrap(), Outcome::Passed);
+    assert_eq!(b.read("runs.log"), "all\nfew\nall\nall\n");
+    assert!(heard(&b, 2).contains("1 failed") && !heard(&b, 2).contains("Already failed"));
+}
+
+#[test]
+fn tests_that_only_fail_together_are_no_flaky_tests() {
+    let (b, mut a) =
+        pytest("shared", vec![edit("a.py", "one", "two"), Reply::text("Done."), Reply::text("I see.")]);
+    assert_eq!(a.turn("change it").unwrap(), Outcome::Failing);
+    assert!(heard(&b, 2).contains("pass when they run alone"), "{}", heard(&b, 2));
+}
+
+#[test]
+fn the_model_learns_what_failed_before_it_began() {
+    let (b, mut a) =
+        pytest("real", vec![edit("a.py", "one", "two"), Reply::text("Done."), Reply::text("Not mine.")]);
+    assert_eq!(a.turn("change it").unwrap(), Outcome::Failing);
+    assert!(!heard(&b, 2).contains("Already failed"), "nobody ran them before");
+    // The next message starts from files whose failures are known, also in a new session.
+    let mut left =
+        vec![edit("a.py", "two", "three"), Reply::text("Done."), Reply::text("Not mine.")].into_iter();
+    let next = Bed::new(&[], move |_| left.next().unwrap());
+    let o =
+        touchdown_core::Options { check: a.tools.check.clone(), ..touchdown_core::Options::new(&b.project) };
+    drop(a);
+    let router = std::sync::Arc::new(touchdown_core::Router::for_test(
+        b.home.clone(),
+        touchdown_core::Config::default(),
+        next.fake.provider(),
+    ));
+    let mut a = Agent::new(router, next.ui.clone(), Cancel::default(), o).unwrap();
+    assert_eq!(a.turn("something else").unwrap(), Outcome::Failing);
+    let told = heard(&next, 2);
+    assert!(
+        told.contains("Already failed before you changed anything in this turn: test_a.py::test_a"),
+        "{told}"
+    );
+}
+
+#[test]
+fn running_out_of_time_is_no_failure() {
+    let (b, mut a) =
+        pytest("slow", vec![edit("a.py", "one", "two"), Reply::text("Done."), Reply::text("Too slow.")]);
+    b.router.config.write().unwrap().check_minutes = 0.01;
+    assert_eq!(a.turn("change it").unwrap(), Outcome::Finished);
+    assert!(heard(&b, 2).contains("That is no failure"), "{}", heard(&b, 2));
+    assert_eq!(b.read("runs.log"), "all\n", "not run again");
+}

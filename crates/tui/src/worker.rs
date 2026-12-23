@@ -235,7 +235,7 @@ pub fn spawn(router: Arc<Router>, o: Options, cancel: Cancel, tx: mpsc::Sender<M
                     Msg::Connected(l.id, r, fresh)
                 }
                 Job::Check => {
-                    let ok = agent.tools.run_check().is_some_and(|r| r.0);
+                    let ok = agent.tools.run_check().is_some_and(|c| c.ok);
                     let _ = agent.tools.brain.lock().unwrap().refresh();
                     Msg::Tested(ok, facts(&agent).ideas())
                 }

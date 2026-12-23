@@ -94,7 +94,7 @@ With `--json`, every line has a `type`: `start`, `text`, `tool`, `agent`, `notic
 {"type":"result","outcome":"passed","text":"…","error":null,"files":["src/app.py"],"session":"…","model":"…","steps":3,"seconds":9.0,"cost_usd":0.0015,"tokens":{"input":6800,"cached":0,"output":410}}
 ```
 
-`outcome` is `passed` (the check passed), `finished` (there was no check), `failing`, `stopped` or `error`. `cost_usd` is `null` when prices are unknown.
+`outcome` is `passed` (the check passed), `finished` (there was no check, or it ran out of time), `failing`, `stopped` or `error`. `cost_usd` is `null` when prices are unknown.
 
 ## Editors
 
@@ -113,6 +113,19 @@ touchdown check "npm test && npm run lint"
 ```
 
 For one run: `--check "pytest tests/api"`, or `--check ""` for none. The check runs without internet.
+
+It runs when the agent thinks it is done, not after every edit. While it works, the agent runs only the tests it needs.
+
+**Slow tests.** The check may take 15 minutes. Change that with `check_minutes` in `config.toml`, or set a smaller check. A check that runs out of time counts as not tested. It does not count as failed.
+
+**Flaky tests.** When a test fails, Touchdown runs it again before it tells the model:
+
+- If it fails again, the failure is real and goes to the model.
+- If it passes, the whole check runs once more. If that passes too, Touchdown names the test as flaky and the work counts as passed.
+
+With pytest, `cargo test` and `go test`, the first repeat runs only the tests that failed. With other test tools the whole check is repeated, but only if it takes less than 20 seconds. This needs a test tool whose failures Touchdown can read by name, which also includes unittest, Jest, Vitest and Node's own.
+
+**Tests that failed before.** If your tests were run on the same files before the agent changed anything, the model is told which ones already failed, so that it leaves them alone.
 
 After each edit the model is also told which tests use the changed file, so it can run those first.
 
@@ -169,6 +182,7 @@ model = "auto"
 mode = "auto"          # auto, ask or plan
 spend_limit_usd = 5.0  # per session
 max_fix_rounds = 8     # how often a failing check is retried
+check_minutes = 15     # the check is stopped after this time
 theme = "dark"         # dark or light; left out, the terminal is asked
 panel = false          # hides the panel with tests and changed files
 

@@ -4,6 +4,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## Unreleased
 
+- Flaky tests are found before the model hears of them. A test that fails is run again, and if the whole check then passes, Touchdown names it as flaky and spends nothing on it
+- `check_minutes` sets how long the check may take. Running out of time is no longer called a failure
+- The model is told which tests already failed before its changes, when your tests were run on those files
+
 ## 0.3.0 - 2026-12-23
 
 - Several agents in one window. Ask in plain words, or just name the separate parts of a job. Every agent gets a tab where you can watch, correct or stop it. The results are combined, tested together and placed in your folder, and one `/undo` takes them back

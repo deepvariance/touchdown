@@ -6,12 +6,13 @@ use crate::config::Mode;
 use crate::diff::{DiffLine, counts, diff};
 use crate::hooks::Hooks;
 use crate::redact::{Redactor, is_secret_file, secret_env};
+use crate::results::{Check, Checked};
 use crate::router::{Level, Router};
 use crate::rules::{Decision, Protected, Rules};
 use crate::safety::{self, Verdict, real_path};
 use crate::sandbox::{self, Limits};
 use crate::skills::Skill;
-use crate::text::{middle_cut, one_line};
+use crate::text::{middle_cut, one_line, some};
 use crate::ui::{Answer, Change, Event, Question, Ui};
 use crate::{Result, fetch, mcp, parallel, plugins, prompt, shell};
 use regex::RegexBuilder;
@@ -29,6 +30,8 @@ use touchdown_models::web::{self, Page};
 use touchdown_models::{Cancel, Image, Kind, Message, Request, ToolCall, ToolSpec};
 
 const MAX_OUTPUT: usize = 30_000;
+/// A whole check that is faster than this may run again just to look for flaky tests.
+const QUICK: Duration = Duration::from_secs(20);
 
 pub struct Tools {
     pub root: PathBuf,
@@ -52,6 +55,10 @@ pub struct Tools {
     pub unchecked: AtomicBool,
     /// The model ran the check itself and it passed.
     pub self_checked: AtomicBool,
+    /// The tests that failed for these files, by their id in the undo store.
+    runs: Mutex<HashMap<String, Vec<String>>>,
+    /// Tests that failed twice in this turn, so a third look is a waste of time.
+    pub confirmed: Mutex<HashSet<String>>,
     pub refused: AtomicU32,
     pub hooks: Hooks,
     /// In a helper: the user's own words to the agent that started it.
@@ -284,6 +291,8 @@ impl Tools {
     pub fn new(s: Setup) -> Result<Tools> {
         let protected = Protected::new(&s.root, &s.rules.protect)?;
         let locked = protected.list(&s.rules.protect, s.brain.map().paths());
+        let last = Checked::load(s.brain.dir());
+        let runs = last.and_then(|c| Some((c.tree?, c.failed))).into_iter().collect();
         Ok(Tools {
             specs: specs(
                 s.media,
@@ -310,6 +319,8 @@ impl Tools {
             request: Default::default(),
             unchecked: Default::default(),
             self_checked: Default::default(),
+            runs: Mutex::new(runs),
+            confirmed: Default::default(),
             refused: Default::default(),
             hooks: s.hooks,
             rules: s.rules,
@@ -1063,7 +1074,7 @@ impl Tools {
             self.unchecked.store(true, Ordering::Relaxed);
         }
         if o.code.is_some() && self.check.as_deref() == Some(line.trim()) {
-            self.checked(o.code == Some(0), &shell::plain(&o.text));
+            self.checked(self.results(o.code == Some(0), &shell::plain(&o.text)));
         }
         if o.code == Some(0) && self.check.as_deref() == Some(line.trim()) {
             self.unchecked.store(false, Ordering::Relaxed);
@@ -1139,37 +1150,126 @@ impl Tools {
     }
 
     /// Reports a finished run of the project's check, and keeps it for the next start.
-    fn checked(&self, ok: bool, text: &str) {
-        let c = crate::results::read(ok, &self.redactor.clean(text));
+    fn checked(&self, mut c: Checked) {
+        if !c.failed.is_empty() {
+            c.tree = self.undo.as_ref().and_then(|u| u.save().ok());
+            if let Some(tree) = &c.tree {
+                self.runs.lock().unwrap().insert(tree.clone(), c.failed.clone());
+            }
+        }
         let _ = c.save(self.brain.lock().unwrap().dir());
         self.ui.event(Event::Checked(c));
     }
 
-    /// Runs the project's own check. Returns whether it passed, and its output.
-    pub fn run_check(&self) -> Option<(bool, String)> {
+    fn results(&self, ok: bool, text: &str) -> Checked {
+        crate::results::read(ok, &self.redactor.clean(text))
+    }
+
+    /// Which tests failed when exactly these files were tested, if that ever happened.
+    pub fn failed_with(&self, tree: &str) -> Vec<String> {
+        self.runs.lock().unwrap().get(tree).cloned().unwrap_or_default()
+    }
+
+    /// Runs the project's own check. A test that fails is tried again before anybody is told, because
+    /// a test that fails now and then says nothing about the change.
+    pub fn run_check(&self) -> Option<Check> {
         let line = self.check.as_deref()?;
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let title = format!("Check {line}");
         self.ui.event(Event::ToolStart { id, title: title.clone(), name: "check".into(), path: None });
-        let (ok, text, summary) = match self.execute(id, line, sandbox::available(), false, 900) {
-            Ok(o) => {
-                let ok = o.code == Some(0);
-                let time = format!("{:.1}s", o.took.as_secs_f64());
-                let mut text = shell::plain(&o.text);
-                if o.code.is_some() {
-                    self.checked(ok, &text);
-                }
-                if no_internet(&text) && !ok {
-                    text += "\n(The check runs without internet.)";
-                }
-                (ok, text, if ok { format!("passed, {time}") } else { format!("failed, {time}") })
-            }
-            Err(e) => (false, e.clone(), e),
+        let mut hint = String::new();
+        let (done, summary) = match self.check_twice(id, line, &mut hint) {
+            Ok(r) => r,
+            Err(e) => (Check { text: e.clone(), ..Check::default() }, e),
         };
+        let mut text = done.text;
+        if no_internet(&text) && !done.ok {
+            text += "\n(The check runs without internet.)";
+        }
         let text = self.redactor.clean(&middle_cut(&text, 12_000));
         let output = text.clone();
-        self.ui.event(Event::ToolEnd { id, title, ok, summary, diff: vec![], output, change: None });
-        Some((ok, text))
+        self.ui.event(Event::ToolEnd { id, title, ok: done.ok, summary, diff: vec![], output, change: None });
+        Some(Check { text, hint: self.redactor.clean(&hint), ..done })
+    }
+
+    fn check_twice(&self, id: u64, line: &str, hint: &mut String) -> Result<(Check, String)> {
+        let minutes = self.router.config.read().unwrap().check_minutes.clamp(0.01, 24.0 * 60.0);
+        let run =
+            |line: &str| self.execute(id, line, sandbox::available(), false, (minutes * 60.0).ceil() as u64);
+        let first = run(line)?;
+        let mut took = first.took;
+        let secs = |d: Duration| format!("{:.1}s", d.as_secs_f64());
+        let text = shell::plain(&first.text);
+        if first.timed_out {
+            let words = format!("not finished after {minutes} min");
+            return Ok((Check { timed_out: true, text, ..Check::default() }, words));
+        }
+        let ok = first.code == Some(0);
+        let mut c = self.results(ok, &text);
+        let real = |c: Checked, text: String, took: Duration| {
+            let failed = c.failed.clone();
+            self.confirmed.lock().unwrap().extend(failed.iter().cloned());
+            self.checked(c);
+            Ok((Check { text, failed, ..Check::default() }, format!("failed, {}", secs(took))))
+        };
+        if ok {
+            self.checked(c);
+            return Ok((Check { ok, text, ..Check::default() }, format!("passed, {}", secs(took))));
+        }
+        if first.code.is_none() {
+            return Ok((Check { text, ..Check::default() }, "stopped".into()));
+        }
+        // Nothing to learn from a second run: a build error, or a failure that is known to be real.
+        if c.failed.is_empty() || c.failed.iter().all(|f| self.confirmed.lock().unwrap().contains(f)) {
+            return real(c, text, took);
+        }
+        let again = |text: &str| {
+            self.ui.event(Event::ToolProgress { id, text: text.into() });
+        };
+        if let Some(few) = crate::results::only(line, &c.failed) {
+            again("Failed. Running only the failed tests again");
+            let o = run(&few)?;
+            took += o.took;
+            if o.code != Some(0) {
+                return real(c, text, took);
+            }
+        } else if first.took > QUICK {
+            // The whole check is the only way to know, and it is slow.
+            *hint = "This was one run. The check is slow, so it was not repeated.".into();
+            return real(c, text, took);
+        }
+        // Passing alone is not enough: a test can fail because of what runs before it.
+        again("Running the whole check once more to be sure");
+        let o = run(line)?;
+        took += o.took;
+        if o.code == Some(0) {
+            let text = shell::plain(&o.text);
+            let flaky = std::mem::take(&mut c.failed);
+            self.ui.event(Event::Notice(format!(
+                "Flaky: {} failed once and passed when the same code was tested again.",
+                self.redactor.clean(&some(&flaky))
+            )));
+            self.checked(Checked { flaky, ..self.results(true, &text) });
+            return Ok((
+                Check { ok: true, text, ..Check::default() },
+                format!("passed the second time, {}", secs(took)),
+            ));
+        }
+        if o.code.is_none() {
+            return real(c, text, took);
+        }
+        let text = shell::plain(&o.text);
+        let second = self.results(false, &text);
+        let gone: Vec<String> = c.failed.iter().filter(|f| !second.failed.contains(f)).cloned().collect();
+        if !gone.is_empty() && !second.failed.is_empty() {
+            *hint = format!(
+                "Failed in the first of two runs of the same code, but not in the second, so probably flaky: {}.",
+                some(&gone)
+            );
+        } else if gone.is_empty() && crate::results::only(line, &c.failed).is_some() {
+            *hint = "These tests pass when they run alone and fail when all tests run. Look for something that tests share, such as files, global state or their order.".into();
+        }
+        real(second, text, took)
     }
 
     // ---- helpers ----------------------------------------------------------------------------

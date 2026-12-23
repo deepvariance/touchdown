@@ -4,10 +4,11 @@ use crate::checkpoint::Checkpoints;
 use crate::config::{Mode, project_root};
 use crate::hooks::{self, Hooks};
 use crate::redact::Redactor;
+use crate::results::Check;
 use crate::router::{Level, Router, Target};
 use crate::rules::Rules;
 use crate::session::{Point, Session, close_open_calls};
-use crate::text::{head, one_line};
+use crate::text::{head, one_line, some};
 use crate::tools::{Setup, Tools};
 use crate::trust::{Trust, project_extras};
 use crate::ui::{Event, Status, Ui};
@@ -16,7 +17,7 @@ use serde_json::json;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use touchdown_brain::Brain;
 use touchdown_models::media::{base64, sniff};
 use touchdown_models::{Cancel, Delta, ErrorKind, Image, Message, Reply, Request, ToolSpec, Usage};
@@ -104,6 +105,8 @@ pub struct Agent {
     greeted: bool,
     /// Skills that the model knows about.
     told: Vec<String>,
+    /// The files at the start of this turn, as an id of the undo store.
+    before: Arc<Mutex<Option<String>>>,
 }
 
 /// Why the conversation gets shorter.
@@ -240,6 +243,7 @@ impl Agent {
             attached: Default::default(),
             greeted: false,
             told,
+            before: Default::default(),
         })
     }
 
@@ -377,6 +381,7 @@ impl Agent {
         *self.tools.choice.lock().unwrap() = self.choice.clone();
         self.tools.unchecked.store(false, Ordering::Relaxed);
         self.tools.self_checked.store(false, Ordering::Relaxed);
+        self.tools.confirmed.lock().unwrap().clear();
         self.changed.clear();
         let mut added = String::new();
         for (event, more) in [("SessionStart", json!({})), ("UserPromptSubmit", json!({"prompt": input}))] {
@@ -417,11 +422,12 @@ impl Agent {
         // Saving the "before" state takes a moment in big projects, so it runs while the model thinks.
         let undo = self.undo.clone();
         let mut saving = undo.map(|u| std::thread::spawn(move || u.save()));
-        let mut before: Option<String> = None;
+        let before: Arc<Mutex<Option<String>>> = Default::default();
+        self.before = before.clone();
         let mut wait_for_save = |ui: &dyn Ui| {
             if let Some(job) = saving.take() {
                 match job.join() {
-                    Ok(Ok(id)) => before = Some(id),
+                    Ok(Ok(id)) => *before.lock().unwrap() = Some(id),
                     Ok(Err(e)) => {
                         ui.event(Event::Notice(format!("Undo is off for this turn: {}", one_line(&e, 200))))
                     }
@@ -431,6 +437,7 @@ impl Agent {
         };
         let result = self.work(&mut wait_for_save);
         wait_for_save(&*self.tools.ui);
+        let before = self.before.lock().unwrap().take();
         if let (Some(u), Some(b)) = (&self.undo, before) {
             match u.finish(&b, &id, &one_line(input, 60)) {
                 Ok(files) => self.changed = files,
@@ -448,11 +455,30 @@ impl Agent {
         }
     }
 
+    /// What is known about a failure besides its output.
+    fn about(&self, check: &Check) -> String {
+        let mut text = String::new();
+        if !check.hint.is_empty() {
+            text += &format!("\n\n{}", check.hint);
+        }
+        let before = self.before.lock().unwrap().clone();
+        let old = before.map(|b| self.tools.failed_with(&b)).unwrap_or_default();
+        let old: Vec<String> = check.failed.iter().filter(|f| old.contains(f)).cloned().collect();
+        if !old.is_empty() {
+            text += &format!(
+                "\n\nAlready failed before you changed anything in this turn: {}. Leave these alone unless the user asked for them.",
+                some(&old)
+            );
+        }
+        text
+    }
+
     fn work(&mut self, wait_for_save: &mut dyn FnMut(&dyn Ui)) -> Result<Outcome, touchdown_models::Error> {
         let invalid = |m: String| touchdown_models::Error::new(ErrorKind::Invalid, m);
         let max_rounds = self.tools.router.config.read().unwrap().max_fix_rounds;
         let mut rounds = 0;
         let mut last_check = None;
+        let mut late = false;
         let mut repeats: HashMap<String, usize> = HashMap::new();
         let mut held = 0;
         for _ in 0..MAX_STEPS {
@@ -490,10 +516,26 @@ impl Agent {
                         None => Outcome::Finished,
                     });
                 }
-                let (ok, output) = self.tools.run_check().unwrap_or((true, String::new()));
+                let Some(check) = self.tools.run_check() else { return Ok(Outcome::Finished) };
                 self.tools.cancel.check()?;
-                last_check = Some(ok);
-                if ok {
+                last_check = (!check.timed_out).then_some(check.ok);
+                if check.timed_out {
+                    let minutes = self.tools.router.config.read().unwrap().check_minutes;
+                    self.notice(format!(
+                        "The check did not finish in {minutes} minutes, so this is not tested. Give it more time with `check_minutes` in config.toml, or set a smaller check with `touchdown check`."
+                    ));
+                    if late {
+                        return Ok(Outcome::Finished);
+                    }
+                    late = true;
+                    self.push(Message::user(format!(
+                        "(Automatic check, not written by the user.) `{}` was stopped after {minutes} minutes. That is no failure: the tests may just be slow. The end of its output:\n{}\n\nIf your change can make something run forever, fix that. If not, change nothing, do not run the whole check again, and tell the user that it did not finish.",
+                        self.tools.check.as_deref().unwrap_or(""),
+                        crate::text::tail(&check.text, 3000),
+                    )));
+                    continue;
+                }
+                if check.ok {
                     if self.hook_goes_on(&mut held) {
                         continue;
                     }
@@ -512,8 +554,10 @@ impl Agent {
                     }
                 }
                 self.push(Message::user(format!(
-                    "(Automatic check, not written by the user.) `{}` failed:\n{output}\n\nFix the cause. If this failure is unrelated to your change, leave it alone and say so.",
-                    self.tools.check.as_deref().unwrap_or("")
+                    "(Automatic check, not written by the user.) `{}` failed:\n{}{}\n\nFix the cause. If this failure is unrelated to your change, leave it alone and say so.",
+                    self.tools.check.as_deref().unwrap_or(""),
+                    check.text,
+                    self.about(&check),
                 )));
                 continue;
             }

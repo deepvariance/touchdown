@@ -33,6 +33,13 @@ pub fn one_line(s: &str, max: usize) -> String {
     }
 }
 
+/// Names in a sentence, without letting a long list fill it.
+pub fn some(names: &[String]) -> String {
+    let more = names.len().saturating_sub(10);
+    let list = names.iter().take(10).map(|n| one_line(n, 120)).collect::<Vec<_>>().join(", ");
+    if more > 0 { format!("{list} and {more} more") } else { list }
+}
+
 pub fn quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }

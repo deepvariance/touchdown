@@ -22,7 +22,7 @@ cli ──► tui ──► core ──► brain
 3. Tool calls go to `tools.rs`. Calls that only read run at the same time.
 4. `safety.rs` sorts every command into allow, check with a second model, ask the user, or deny. This is fixed code: no model can change the outcome.
 5. Allowed commands run through `sandbox.rs`.
-6. When files changed and the model says it is done, the project's check runs. A failure becomes the next message, up to `max_fix_rounds`. In `auto`, the `best` model takes over at the second failure.
+6. When files changed and the model says it is done, the project's check runs. A test that fails is run again first, so a flaky one costs no tokens. A real failure becomes the next message, up to `max_fix_rounds`. In `auto`, the `best` model takes over at the second failure.
 
 The first part of every request stays the same from call to call, so providers that cache prompts can reuse it.
 
