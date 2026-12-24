@@ -1,0 +1,5 @@
+For PostgreSQL, SELECT INTERVAL '1' WEEK is read as an interval of one week. PostgreSQL itself only knows YEAR, MONTH, DAY, HOUR, MINUTE and SECOND (and their TO ranges) after an interval value. Any other word is a column alias, so this statement returns one second in a column called "week".
+
+Expected with PostgreSqlDialect: WEEK, WEEKS, DAYS, YEARS, DECADE, QUARTER, EPOCH and so on after the value are an alias. The interval has leading_field None, and the statement is written back as SELECT INTERVAL '1' AS WEEK. INTERVAL '1' DAY is still a one day interval. Where no alias is possible it is an error: SELECT 1 WHERE x > INTERVAL '1' WEEK fails with "Expected: end of statement, found: WEEK".
+
+All other dialects, including the generic one, keep reading these words as units.

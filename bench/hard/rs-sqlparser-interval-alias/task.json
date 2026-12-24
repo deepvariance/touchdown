@@ -1,0 +1,23 @@
+{
+ "repo": "https://github.com/apache/datafusion-sqlparser-rs",
+ "license": "Apache-2.0",
+ "base": "c6cec56b08ccf177bdf1bb6bcdea88bf013c0a02",
+ "fix": "1e0bc45caead0159a3ea3d3d316e36ee7684f1a7",
+ "link": "https://github.com/apache/datafusion-sqlparser-rs/pull/2775",
+ "date": "2026-10-30",
+ "language": "rust",
+ "setup": "cargo fetch --target \"$(rustc -vV | sed -n 's/^host: //p')\" && cargo test --no-run --all-features --tests",
+ "test": "cargo test --no-fail-fast --all-features --tests",
+ "format": "cargo",
+ "env": {},
+ "timeout": 240,
+ "hidden": [
+  "tests/sqlparser_common.rs",
+  "tests/sqlparser_postgres.rs"
+ ],
+ "fail_to_pass": [
+  "sqlparser_postgres::parse_interval_followed_by_alias"
+ ],
+ "pass_to_pass": null,
+ "held_out": false
+}

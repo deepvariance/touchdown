@@ -1,0 +1,34 @@
+{
+ "repo": "https://github.com/agronholm/anyio",
+ "license": "MIT",
+ "base": "f7df6827cb7814b47b7cafa704f6a09792e4f388",
+ "fix": "5d3830d5540f08969387eefc06bb8c5a4f4157da",
+ "link": "https://github.com/agronholm/anyio/pull/1330",
+ "date": "2026-09-26",
+ "language": "python",
+ "setup": "uv venv -q --clear --python 3.12 \"$VENV\" && uv pip install -q -e . trio --group test",
+ "test": "python -m pytest -q -p no:cacheprovider --junitxml=\"$REPORT\" tests/test_taskgroups.py tests/streams --ignore=tests/streams/test_tls.py",
+ "format": "junit",
+ "env": {
+  "PYTHONPATH": "{work}/src",
+  "SETUPTOOLS_SCM_PRETEND_VERSION": "4.14.0",
+  "UV_EXCLUDE_NEWER": "2026-09-26T12:25:22Z"
+ },
+ "timeout": 120,
+ "hidden": [
+  "tests/test_taskgroups.py"
+ ],
+ "fail_to_pass": [
+  "tests.test_taskgroups.TestUncancel::test_native_cancel_after_scope_cancel_same_cycle[asyncio+eager]",
+  "tests.test_taskgroups.TestUncancel::test_native_cancel_after_scope_cancel_same_cycle[asyncio+uvloop]",
+  "tests.test_taskgroups.TestUncancel::test_native_cancel_after_scope_cancel_same_cycle[asyncio]",
+  "tests.test_taskgroups.TestUncancel::test_native_cancel_after_scope_cancel_same_cycle_group[asyncio+eager]",
+  "tests.test_taskgroups.TestUncancel::test_native_cancel_after_scope_cancel_same_cycle_group[asyncio+uvloop]",
+  "tests.test_taskgroups.TestUncancel::test_native_cancel_after_scope_cancel_same_cycle_group[asyncio]",
+  "tests.test_taskgroups.TestUncancel::test_native_cancel_after_scope_cancel_task_cancelled[asyncio+eager]",
+  "tests.test_taskgroups.TestUncancel::test_native_cancel_after_scope_cancel_task_cancelled[asyncio+uvloop]",
+  "tests.test_taskgroups.TestUncancel::test_native_cancel_after_scope_cancel_task_cancelled[asyncio]"
+ ],
+ "pass_to_pass": null,
+ "held_out": false
+}

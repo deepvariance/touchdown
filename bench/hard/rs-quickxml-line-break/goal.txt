@@ -1,0 +1,13 @@
+Writer::write_serializable leaves an empty indented line if the value writes nothing.
+
+    let mut writer = Writer::new_with_indent(&mut buffer, ' ', 4);
+    writer.write_event(Event::Start(BytesStart::new("root")))?;
+    writer.write_serializable("a", &())?;
+    writer.write_serializable("b", &None::<u32>)?;
+    writer.write_event(Event::End(BytesEnd::new("root")))?;
+
+gives "<root>\n    <a/>\n    \n</root>". Expected: "<root>\n    <a/>\n</root>", as if the second call had not been made. An empty Vec should behave like None. If nothing at all is written after the start tag, the result is "<root>\n</root>".
+
+Values that do write something keep their output, for example a Vec with two items is two indented elements, and Some(1) is one.
+
+One more case: a value that writes only text, such as an enum variant renamed to $text that holds a number, is not indented after an element, just as with Event::Text: "<root>\n    <a/>5</root>".

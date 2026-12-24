@@ -1,0 +1,17 @@
+hcl-edit does not accept a line break after a unary "-" or "!" inside parentheses or brackets. Terraform does:
+
+    x = (-
+    7)
+    x = [!
+    true]
+
+Both are errors today, while a line break after a binary operator, as in (1 +\n7), works. Expected: inside parentheses, brackets, function arguments, template interpolations and for expressions, a line break (also with a comment before it) is allowed after a unary operator, and [-\n7] still holds the number -7. Written back, the text is unchanged.
+
+There is a second problem in the opposite direction: once a bracket has been closed, line breaks are still allowed in the rest of the expression. These must be errors, and are accepted now:
+
+    x = abs(1) +
+    7
+    x = [1] ==
+    [1]
+
+In the same way "x = [0][0] +\n1", "x = [1] ?\n1 : 2", "x = [for v in [1] : v] ==\n[]" and "x = {a = abs(1) +\n2}" are errors, and so are "x = -\n7", "x = {a = -\n1}" and "x = abs(1) + -\n7". But an operator that is itself still inside an outer bracket may break the line after an inner bracket is closed: "x = [for v in concat([1]) ==\n[] ? [] : [1] : v]" is fine.

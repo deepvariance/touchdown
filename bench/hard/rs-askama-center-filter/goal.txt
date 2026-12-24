@@ -1,0 +1,9 @@
+The |center(n) filter only pads some values. Plain strings and numbers are fine, but the result of another filter, the body of a filter block, and user types whose Display writes directly to the formatter are printed without any padding:
+
+    [{{ s|center(7) }}][{{ s|upper|center(7) }}][{{ c|center(7) }}][{% filter center(7) %}ab{% endfilter %}][{{ v|join(",")|center(7) }}]
+
+With s = "ab", c a custom type that prints "ab" and v = [1, 2] this renders
+
+    [  ab   ][AB][ab][ab][1,2]
+
+Expected: [  ab   ][  AB   ][  ab   ][  ab   ][  1,2  ]. The crate has to keep compiling without the alloc feature.

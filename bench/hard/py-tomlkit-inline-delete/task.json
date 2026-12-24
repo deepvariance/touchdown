@@ -1,0 +1,29 @@
+{
+ "repo": "https://github.com/python-poetry/tomlkit",
+ "license": "MIT",
+ "base": "3cdcbde4f35afd83010fcd0a29e5f3665d674628",
+ "fix": "87fc86a8d1b4d920a7ed277eaea947c6228729ed",
+ "link": "https://github.com/python-poetry/tomlkit/pull/732",
+ "date": "2026-12-04",
+ "language": "python",
+ "setup": "uv venv -q --clear --python 3.12 \"$VENV\" && uv pip install -q -e . pytest pyyaml",
+ "test": "python -m pytest -q -p no:cacheprovider --junitxml=\"$REPORT\" tests --ignore=tests/test_toml_tests.py",
+ "format": "junit",
+ "env": {
+  "PYTHONPATH": "{work}",
+  "UV_EXCLUDE_NEWER": "2026-12-04T07:09:26Z"
+ },
+ "timeout": 240,
+ "hidden": [
+  "tests/test_items.py"
+ ],
+ "fail_to_pass": [
+  "tests.test_items::test_deleting_one_of_several_nested_dotted_keys_inside_inline_table[a = {b.c.d = 1, b.c.e = 2, b.c.f = 3}\\n-path2-deleted2-expected2]",
+  "tests.test_items::test_deleting_one_of_several_nested_dotted_keys_inside_inline_table[a = {b.c.d = 1, b.c.e = 2}\\n-path0-deleted0-expected0]",
+  "tests.test_items::test_deleting_one_of_several_nested_dotted_keys_inside_inline_table[a = {b.c.d = 1, b.c.e = 2}\\n-path1-deleted1-expected1]",
+  "tests.test_items::test_deleting_one_of_several_nested_dotted_keys_inside_inline_table[a = {b.c.d = 1, b.c.e = 2}\\n-path3-deleted3-expected3]",
+  "tests.test_items::test_deleting_one_of_several_nested_dotted_keys_inside_inline_table[a = {b.c.d.e = 1, b.c.d.f = 2}\\n-path4-deleted4-expected4]"
+ ],
+ "pass_to_pass": null,
+ "held_out": true
+}

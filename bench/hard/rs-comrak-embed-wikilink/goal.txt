@@ -1,0 +1,8 @@
+Please support Obsidian's embed links, ![[image.jpg]]. Today only [[page]] is known as a wikilink, and the "!" in front of it is plain text.
+
+- Add a public field "embed: bool" to NodeWikiLink. It is true for ![[x]] and false for [[x]].
+- It works with both options, wikilinks_title_after_pipe (![[fido.jpg|640x400]]) and wikilinks_title_before_pipe (![[640x400|fido.jpg]]). Without one of these options ![[x]] stays plain text. If it is not closed (![[x or ![[x|label]) it stays plain text as well.
+- The source position of the node starts at the "!", so ![[x]] is 1:1-1:6 with the text at 1:4-1:4, and in ![[x|label]] the label is at 1:6-1:10.
+- Writing the document back as CommonMark keeps the "!", so that reading it again gives the same link.
+- The XML output gets an attribute embed="true" or embed="false" after destination.
+- The HTML output does not need to do anything new. Normal images such as ![x](u) keep working with the option on.

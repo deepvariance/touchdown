@@ -1,0 +1,8 @@
+Please add a regular expression converter for route fields, next to the built-in ones such as int, dt and uuid:
+
+    app.add_route('/articles/{article_id:regex("[0-9A-F]+")}', ...)
+
+- The class is called RegexConverter, lives with the other converters in falcon.routing.converters, is exported from falcon.routing as well, and is registered under the name "regex".
+- It takes one argument, pattern (a string).
+- convert(value) returns the value unchanged if the whole value matches the pattern, and None if not. A partial match is not enough.
+- A pattern that is not a valid regular expression raises ValueError when the converter is created. The message contains "invalid regex pattern for RegexConverter" and the repr() of the pattern.

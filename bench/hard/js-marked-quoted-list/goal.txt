@@ -1,0 +1,12 @@
+A list in a blockquote falls apart when its items are separated by lazy continuation lines (lines without ">"):
+
+    > - a
+    lazy
+    > - b
+    lazy
+
+Expected, as in CommonMark: one blockquote with one <ul> that has two items, "a\nlazy" and "b\nlazy". Actual: two separate <ul> lists. If every line has its ">" the output is right. Ordered lists have the same problem, and a nested list written with a tab after the marker (">" + tab + "- nested", after a lazy line) should still become a nested list.
+
+The text of the blockquote token must be free of the quote markers: lexing '> - a\nlazy\n> - b\nlazy\n' should give a blockquote token whose text is '- a\nlazy\n- b\nlazy'.
+
+It is also very slow: '> - a\nlazy\n' repeated 15000 times takes quadratic time. It should finish in well under a second or two.

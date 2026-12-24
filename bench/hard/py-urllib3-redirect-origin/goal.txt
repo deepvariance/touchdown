@@ -1,0 +1,8 @@
+Redirects go wrong for plain http requests through an HTTP proxy, because PoolManager compares the target of the redirect with the proxy instead of with the host of the request.
+
+Take a request for http://google.com/ through a ProxyManager, with an Authorization header:
+- A redirect to http://google.com/second loses the Authorization header, although the host is the same. It should be kept.
+- A redirect to the address of the proxy itself keeps the Authorization header. It should be removed, because that is another host.
+- A redirect to http://example.com/second is sent with "Host: google.com". It should say "Host: example.com", and the Authorization header should be gone.
+
+The rules for what is the same host stay the same as before (scheme, host and port, with the default port filled in). Requests without a proxy, and requests with headers=None, have to follow redirects as before.

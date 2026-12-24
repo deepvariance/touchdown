@@ -1,0 +1,26 @@
+{
+ "repo": "https://github.com/Kludex/starlette",
+ "license": "BSD-3-Clause",
+ "base": "0fad45dd4cb5d13e34aee2b58d5f8fbd72e3c64d",
+ "fix": "d15d13d2e5fc169c86195f8dcd822c4bbd1be7d0",
+ "link": "https://github.com/Kludex/starlette/pull/3834",
+ "date": "2026-12-19",
+ "language": "python",
+ "setup": "uv venv -q --clear --python 3.12 \"$VENV\" && uv pip install -q -e '.[full]' pytest trio anyio httpx opentelemetry-sdk zstandard",
+ "test": "python -m pytest -q -p no:cacheprovider --junitxml=\"$REPORT\" tests",
+ "format": "junit",
+ "env": {
+  "PYTHONPATH": "{work}",
+  "UV_EXCLUDE_NEWER": "2026-12-19T13:05:50Z"
+ },
+ "timeout": 240,
+ "hidden": [
+  "tests/test_routing.py"
+ ],
+ "fail_to_pass": [
+  "tests.test_routing::test_route_multiple_parameters_in_segment[asyncio]",
+  "tests.test_routing::test_route_multiple_parameters_in_segment[trio]"
+ ],
+ "pass_to_pass": null,
+ "held_out": true
+}

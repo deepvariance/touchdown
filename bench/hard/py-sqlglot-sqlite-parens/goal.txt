@@ -1,0 +1,15 @@
+Writing SQLite gives invalid SQL when a query in parentheses has its own ORDER BY, LIMIT or OFFSET.
+
+    SELECT 3 UNION ALL ((SELECT 2 INTERSECT SELECT 2) ORDER BY 1)      (read as postgres)
+
+becomes SELECT 3 UNION ALL SELECT * FROM ((SELECT 2 INTERSECT SELECT 2) ORDER BY 1 NULLS LAST), and SQLite says: near "ORDER": syntax error.
+
+Expected: modifiers that stand outside the parentheses move onto the query inside, also through several levels of parentheses:
+
+    SELECT 3 UNION ALL SELECT * FROM (SELECT 2 INTERSECT SELECT 2 ORDER BY 1 NULLS LAST)
+
+This holds wherever such a query stands: on either side of a set operation, in FROM (... AS t keeps its alias), as a scalar subquery, or as the whole statement: (SELECT 1) LIMIT 1 becomes SELECT 1 LIMIT 1. A WITH in front of the parentheses is kept in front.
+
+If the two cannot be merged without changing the result, because the inner query already has a LIMIT, OFFSET or its own WITH (or both have an ORDER BY with a limit inside), the inner query is wrapped instead: (SELECT 1 AS x UNION ALL SELECT 2 LIMIT 1) LIMIT 2 becomes SELECT * FROM (SELECT 1 AS x UNION ALL SELECT 2 LIMIT 1) LIMIT 2. When the outer part only adds what the inner one lacks, as in ((...) ORDER BY 1 LIMIT 2) OFFSET 1, they are merged.
+
+SQLite also needs a LIMIT before every OFFSET. OFFSET without a limit, or with LIMIT ALL, is written as LIMIT -1 OFFSET n. That works for simple SELECTs today and has to work for set operations too: SELECT 1 UNION ALL SELECT 2 LIMIT -1 OFFSET 1.

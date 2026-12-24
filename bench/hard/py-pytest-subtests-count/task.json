@@ -1,0 +1,42 @@
+{
+ "repo": "https://github.com/pytest-dev/pytest",
+ "license": "MIT",
+ "base": "8eab7c4a86d13eac48346df64852616a6737128f",
+ "fix": "43771998b98b3016849ba99f7f848e7ab07893f3",
+ "link": "https://github.com/pytest-dev/pytest/pull/15559",
+ "date": "2026-12-22",
+ "language": "python",
+ "setup": "uv venv -q --clear --python 3.12 \"$VENV\" && uv pip install -q -e . attrs hypothesis pytest-xdist xmlschema pexpect",
+ "test": "python -m pytest -q -p no:cacheprovider --junitxml=\"$REPORT\" testing/test_subtests.py testing/test_pytester.py testing/test_unittest.py testing/test_terminal.py -n 4",
+ "format": "junit",
+ "env": {
+  "PYTHONPATH": "{work}/src",
+  "SETUPTOOLS_SCM_PRETEND_VERSION": "9.2.0",
+  "UV_EXCLUDE_NEWER": "2026-12-22T12:00:34Z"
+ },
+ "timeout": 240,
+ "hidden": [
+  "testing/test_pytester.py",
+  "testing/test_subtests.py"
+ ],
+ "fail_to_pass": [
+  "testing.test_pytester::test_parse_summary_line_subtests",
+  "testing.test_subtests.TestLogging::test_no_logging",
+  "testing.test_subtests.TestUnittestSubTest::test_failed_subtest_fails_test",
+  "testing.test_subtests.TestUnittestSubTest::test_failures",
+  "testing.test_subtests.TestUnittestSubTest::test_non_subtest_skip",
+  "testing.test_subtests.TestUnittestSubTest::test_skip_with_failure",
+  "testing.test_subtests::test_do_not_swallow_pytest_exit",
+  "testing.test_subtests::test_exitfirst",
+  "testing.test_subtests::test_failures",
+  "testing.test_subtests::test_nested",
+  "testing.test_subtests::test_subtest_failures_not_double_counted",
+  "testing.test_subtests::test_subtests_and_parametrization",
+  "testing.test_subtests::test_subtests_do_not_overwrite_top_level_failure",
+  "testing.test_subtests::test_subtests_fail_top_level_test",
+  "testing.test_subtests::test_subtests_last_failed_step_wise[--last-failed]",
+  "testing.test_subtests::test_subtests_last_failed_step_wise[--stepwise]"
+ ],
+ "pass_to_pass": null,
+ "held_out": false
+}

@@ -1,0 +1,9 @@
+The parser mishandles "! important" when it is written with a space after the exclamation mark.
+
+- a { color: red ! important /* c */; } is not recognised as important. Expected: important is true, value is "red", raws.important is " ! important /* c */".
+- a { color: red ! important ; } : raws.important should be " ! important " (with the trailing space), and raws.value should be undefined.
+- a { color: red ! /* c1 */ important /* c2 */; } should be important too, with raws.important " ! /* c1 */ important /* c2 */".
+- a { color: ! important; } should be important with an empty value and raws.important "! important".
+- a { color: red ! foo important; } and a { color: red !foo important; } are wrongly marked as important. Expected: important is undefined and the value keeps the full text, "red ! foo important" and "red !foo important".
+
+So only spaces and comments may stand between "!" and "important". The normal "!important" must keep working as before.

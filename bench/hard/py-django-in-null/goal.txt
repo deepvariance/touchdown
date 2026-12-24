@@ -1,0 +1,8 @@
+None in an __in lookup is silently dropped, which is not consistent with the rest of the ORM.
+
+    Article.objects.filter(author__in=[None])          # returns nothing, does not even run a query
+    Article.objects.filter(author__in=[None, author1]) # rows without an author are missing
+
+Expected: None in the list matches rows where the column is NULL, just like Q(author=None) does. filter(author__in=[None]) runs one query and returns the articles without an author, and filter(author__in=[None, a]) returns the same rows as Q(author=a) | Q(author=None). It also works across a relation: filter(author__name__in=[None]) finds articles that have no author at all.
+
+exclude() already treats None in the list as NULL (rows with NULL are left out, and rows that are neither NULL nor in the list are returned), and this has to stay so. But Article.objects.exclude(author__name__in=[None]) should use an INNER JOIN, because a row without an author can never be in the result.

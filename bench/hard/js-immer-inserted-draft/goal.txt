@@ -1,0 +1,11 @@
+With enableArrayMethods() turned on, a draft that sits inside a newly inserted value leaks out of produce when a later array method moves that value:
+
+    const next = produce([{id: 1}, {id: 2}], draft => {
+      draft.push({ref: draft[1]})
+      draft.unshift({id: 0})
+    })
+    JSON.stringify(next) // TypeError: Cannot perform 'get' on a proxy that has been revoked
+
+The same happens when the push is followed by shift, splice, reverse or sort.
+
+Expected: the result never contains drafts. In the example the ref of the inserted object must be the original base[1] object when it was not modified, and the finished modified object (the same one that is in the list) when it was. Patches and inverse patches from produceWithPatches must replay to the right states too.

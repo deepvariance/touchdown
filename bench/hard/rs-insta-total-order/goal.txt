@@ -1,0 +1,5 @@
+sorted_redaction() and sort_maps do not always sort properly. The comparison is not a real total order, so the result can depend on the order of the input, and with more than 20 elements the sort may even panic. This is how it should be:
+
+- NaN values are equal to each other, whatever their sign, and come after all other floats. If tuples or structs start with a NaN, the next field decides. Sorting (NaN, 2), (0.0, 0), (-NaN, 1), (-0.0, 3), (NaN, 0) gives (-0.0, 3), (0.0, 0), (NaN, 0), (NaN, 1), (NaN, 2). So -0.0 comes before 0.0.
+- Enum variants that hold a value are sorted by variant first and by value second. Right(1), Left(2), Left(1) of "enum Side { Left(u32), Right(u32) }" gives Left(1), Left(2), Right(1). Today Left(1) and Right(1) count as equal.
+- Plain values (numbers, strings, booleans) are still compared by value and come before all other kinds.

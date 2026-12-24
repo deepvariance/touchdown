@@ -1,0 +1,40 @@
+{
+ "repo": "https://github.com/Delgan/loguru",
+ "license": "MIT",
+ "base": "62f26a3c3ef33b59905699ab46387d3146522889",
+ "fix": "b5efa30e7e26090439e1b28e878026fb0b244ad8",
+ "link": "https://github.com/Delgan/loguru/pull/1560",
+ "date": "2026-11-29",
+ "language": "python",
+ "setup": "uv venv -q --clear --python 3.12 \"$VENV\" && uv pip install -q -e . pytest freezegun colorama",
+ "test": "python -m pytest -q -p no:cacheprovider --junitxml=\"$REPORT\" tests/test_opt.py tests/test_ansimarkup_basic.py tests/test_ansimarkup_extended.py tests/test_colorama.py tests/test_formatting.py",
+ "format": "junit",
+ "env": {
+  "PYTHONPATH": "{work}",
+  "UV_EXCLUDE_NEWER": "2026-11-29T11:05:30Z"
+ },
+ "timeout": 240,
+ "hidden": [
+  "tests/test_opt.py"
+ ],
+ "fail_to_pass": [
+  "tests.test_opt::test_colors_cannot_switch_from_automatic_to_manual_indexing[{[0]} {1}-args1-False]",
+  "tests.test_opt::test_colors_cannot_switch_from_automatic_to_manual_indexing[{[0]} {1}-args1-True]",
+  "tests.test_opt::test_colors_cannot_switch_from_automatic_to_manual_indexing[{} {0}-args0-False]",
+  "tests.test_opt::test_colors_cannot_switch_from_automatic_to_manual_indexing[{} {0}-args0-True]",
+  "tests.test_opt::test_colors_cannot_switch_from_manual_to_automatic_indexing[{0.real} {}-args1-False]",
+  "tests.test_opt::test_colors_cannot_switch_from_manual_to_automatic_indexing[{0.real} {}-args1-True]",
+  "tests.test_opt::test_colors_treat_non_decimal_digit_as_named_field[False]",
+  "tests.test_opt::test_colors_treat_non_decimal_digit_as_named_field[True]",
+  "tests.test_opt::test_colors_with_indexing_in_field_name[{.real}-args1-5-False]",
+  "tests.test_opt::test_colors_with_indexing_in_field_name[{.real}-args1-5-True]",
+  "tests.test_opt::test_colors_with_indexing_in_field_name[{[0]} {.real}-args3-4 5-False]",
+  "tests.test_opt::test_colors_with_indexing_in_field_name[{[0]} {.real}-args3-4 5-True]",
+  "tests.test_opt::test_colors_with_indexing_in_field_name[{[0]}-args0-1-False]",
+  "tests.test_opt::test_colors_with_indexing_in_field_name[{[0]}-args0-1-True]",
+  "tests.test_opt::test_colors_with_indexing_in_field_name[{} {[1]}-args2-a 8-False]",
+  "tests.test_opt::test_colors_with_indexing_in_field_name[{} {[1]}-args2-a 8-True]"
+ ],
+ "pass_to_pass": null,
+ "held_out": false
+}

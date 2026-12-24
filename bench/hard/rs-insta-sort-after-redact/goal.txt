@@ -1,0 +1,10 @@
+The order in which redactions are listed matters when sorted_redaction() is used:
+
+    assert_json_snapshot!(rows, {
+        "." => insta::sorted_redaction(),
+        "[].a" => "[redacted]",
+    });
+
+If "a" is random, the rows come out in a different order from run to run, because they are sorted by the values that are hidden afterwards. If the sort is listed last, the snapshot is stable.
+
+Expected: sorting happens after all other redactions, wherever it is listed, so the order depends only on what is in the snapshot. This has to work for redactions given directly in the macro and for those added with Settings::add_redaction.

@@ -1,0 +1,7 @@
+The documentation of the chordal graph functions says that self loops are ignored, but they raise an error:
+
+    G = nx.complete_graph(5)
+    G.add_edge(0, 0)
+    nx.is_chordal(G)   # NetworkXError: Self loop found in _is_complete_graph()
+
+Expected: self loops really are ignored, in is_chordal and in chordal_graph_cliques. For a complete graph with n nodes, chordal_graph_cliques gives exactly one clique with all the nodes, with or without the self loop. A graph that is only one node with a self loop gives one clique with that node instead of the "Input graph is not chordal" error.

@@ -1,0 +1,9 @@
+show_envvar=True prints odd output when envvar is a list or is empty.
+
+1. For a required option with several variables, the error for a missing value shows the Python list. With envvar=["WEATHER_UNITS", "UNITS"] the message should be:
+
+    Error: Missing option '--units' (env var: 'WEATHER_UNITS', 'UNITS').
+
+A list with one name, or a plain string, gives (env var: 'UNITS'). Tuples work like lists.
+
+2. With envvar="" or envvar=[] the help page shows "[env var: ]" and the error has an empty env var hint too. An empty envvar should behave exactly like no envvar at all: nothing is shown, and if the context has an auto_envvar_prefix such as "WEATHER", the help shows the automatic name, "[env var: WEATHER_UNITS]".

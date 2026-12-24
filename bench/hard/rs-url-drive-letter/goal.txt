@@ -1,0 +1,19 @@
+".." in a path does not remove a segment that looks like a Windows drive letter, even where it should.
+
+    https://example.com/a/c:/..   gives https://example.com/a/c:/, expected https://example.com/a/
+
+By the URL standard ("shorten a url's path") only one case is protected: the scheme is file, and the drive letter is the first and only segment of the path. Expected results:
+
+    https://example.com/c:/..     https://example.com/
+    foo://h/a/c:/..               foo://h/a/
+    file:///a/c:/..               file:///a/
+    file:///a/c|/..               file:///a/
+    file:///C:/a/c:/..            file:///C:/a/
+    file:///c:/..                 file:///c:/
+    file:///c:/a/../..            file:///c:/
+    file:///c|/..                 file:///c:/
+    file://localhost/c:/..        file:///c:/
+    file://///c:/..               file:///         (the drive letter is not the first segment)
+    file://host//c|/..            file://host/
+
+The same rules hold for set_path (path "//c:/.." on a file URL gives file:///) and for join. file://localhost\c:/ is file:///c:/ and reports the Backslash syntax violation. One entry in url/tests/expected_failures.txt, <file:///w|/m>, should pass after this.

@@ -1,0 +1,35 @@
+{
+ "repo": "https://github.com/pallets/click",
+ "license": "BSD-3-Clause",
+ "base": "8abb77a8432e03ed14a95f972b44f905279415a7",
+ "fix": "a46a95c733d0ed72f63cd2915f2bc4a09a7179f9",
+ "link": "https://github.com/pallets/click/pull/3902",
+ "date": "2026-11-12",
+ "language": "python",
+ "setup": "uv venv -q --clear --python 3.12 \"$VENV\" && uv pip install -q -e . pytest",
+ "test": "python -m pytest -q -p no:cacheprovider --junitxml=\"$REPORT\" tests",
+ "format": "junit",
+ "env": {
+  "PYTHONPATH": "{work}/src",
+  "UV_EXCLUDE_NEWER": "2026-11-12T16:28:55Z"
+ },
+ "timeout": 240,
+ "hidden": [
+  "tests/test_compat.py",
+  "tests/test_formatting.py"
+ ],
+ "fail_to_pass": [
+  "tests.test_formatting::test_help_formatter_keeps_words_whole[write_dl]",
+  "tests.test_formatting::test_help_formatter_keeps_words_whole[write_text]",
+  "tests.test_formatting::test_help_formatter_keeps_words_whole[write_usage]",
+  "tests.test_formatting::test_help_formatter_write_usage_keeps_arguments_whole[argument-wider-than-line]",
+  "tests.test_formatting::test_help_formatter_write_usage_keeps_arguments_whole[arguments-below-program-name]",
+  "tests.test_formatting::test_help_formatter_write_usage_keeps_arguments_whole[hyphenated-options]",
+  "tests.test_formatting::test_wrap_text_keeps_words_whole[hyphenated-word]",
+  "tests.test_formatting::test_wrap_text_keeps_words_whole[long-word]",
+  "tests.test_formatting::test_wrap_text_keeps_words_whole[styled-long-word]",
+  "tests.test_formatting::test_wrap_under_indent_wider_than_width_returns[wrap_text]"
+ ],
+ "pass_to_pass": null,
+ "held_out": false
+}

@@ -1,0 +1,28 @@
+{
+ "repo": "https://github.com/tobymao/sqlglot",
+ "license": "MIT",
+ "base": "a431784ae62c236dc1266bcf59528f4880b25e8e",
+ "fix": "91bce77b0412d3d00f92420d291a983c416815dc",
+ "link": "https://github.com/tobymao/sqlglot/pull/9569",
+ "date": "2026-12-09",
+ "language": "python",
+ "setup": "uv venv -q --clear --python 3.12 \"$VENV\" && uv pip install -q -e '.[dev]' pytest pytest-xdist",
+ "test": "python -m pytest -q -p no:cacheprovider --junitxml=\"$REPORT\" tests/dialects tests/test_optimizer.py tests/test_parser.py tests/test_transforms.py tests/test_build.py",
+ "format": "junit",
+ "env": {
+  "PYTHONPATH": "{work}",
+  "UV_EXCLUDE_NEWER": "2026-12-09T20:57:07Z"
+ },
+ "timeout": 240,
+ "hidden": [
+  "tests/dialects/test_bigquery.py",
+  "tests/dialects/test_sqlite.py"
+ ],
+ "fail_to_pass": [
+  "tests.dialects.test_bigquery.TestBigQuery::test_pushdown_alias_column_names",
+  "tests.dialects.test_bigquery.TestBigQuery::test_warnings",
+  "tests.dialects.test_sqlite.TestSQLite::test_pushdown_alias_column_names"
+ ],
+ "pass_to_pass": null,
+ "held_out": false
+}

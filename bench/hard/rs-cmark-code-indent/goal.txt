@@ -1,0 +1,13 @@
+Inline code that runs over several lines keeps the indentation of the following lines.
+
+    ` tag
+        *   Fake user prompt (style + content)
+        *   `
+
+should render as
+
+    <p><code>tag *   Fake user prompt (style + content) *  </code></p>
+
+but the four spaces in front of each "*" are kept. By the CommonMark spec, the leading spaces and tabs of a continuation line of a paragraph are removed, so they are not part of the code either. The line break itself becomes one space. Spaces at the end of a line stay as they are ("`a", two spaces, line break, tab, " b`" gives "a   b").
+
+The same holds in block quotes, list items and setext headings. A Windows line ending (\r\n) counts as one line break and gives one space, not two. Some existing tests expect the old behaviour, for example "`x\n y`x" should now give <code>x y</code>x, and "`\n `x" gives <code> </code>x with a single space.

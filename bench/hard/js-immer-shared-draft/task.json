@@ -1,0 +1,41 @@
+{
+ "repo": "https://github.com/immerjs/immer",
+ "license": "MIT",
+ "base": "fb670b2a08077575a6d3fc2124d25627b1392eb4",
+ "fix": "342a7ef24913dcb3398c1a10404cf86a982e69e3",
+ "link": "https://github.com/immerjs/immer/pull/1359",
+ "date": "2026-12-22",
+ "language": "javascript",
+ "setup": "npm install --no-package-lock --legacy-peer-deps --ignore-scripts --no-audit --no-fund --before=2026-12-22",
+ "test": "vitest run --reporter=json --outputFile=\"$REPORT\"",
+ "format": "jest",
+ "env": {},
+ "timeout": 240,
+ "hidden": [
+  "__tests__/base.js",
+  "__tests__/patch.js"
+ ],
+ "fail_to_pass": [
+  "__tests__/base.js::base functionality - auto-freeze=false:shallow-copy=false:use-listener=false finalizes all drafts when another draft is referenced repeatedly in a new object",
+  "__tests__/base.js::base functionality - auto-freeze=false:shallow-copy=false:use-listener=true finalizes all drafts when another draft is referenced repeatedly in a new object",
+  "__tests__/base.js::base functionality - auto-freeze=false:shallow-copy=true:use-listener=false finalizes all drafts when another draft is referenced repeatedly in a new object",
+  "__tests__/base.js::base functionality - auto-freeze=false:shallow-copy=true:use-listener=true finalizes all drafts when another draft is referenced repeatedly in a new object",
+  "__tests__/patch.js::modifying a draft that is also referenced from a new object array patches are replayable",
+  "__tests__/patch.js::modifying a draft that is also referenced from a new object array patches can be reversed",
+  "__tests__/patch.js::modifying a draft that is also referenced from a new object array produces the correct patches",
+  "__tests__/patch.js::modifying a draft that is also referenced from a new object map patches are replayable",
+  "__tests__/patch.js::modifying a draft that is also referenced from a new object map patches can be reversed",
+  "__tests__/patch.js::modifying a draft that is also referenced from a new object map produces the correct patches",
+  "__tests__/patch.js::modifying a draft that is also referenced from a new object nested produce scopes plain produce inside produceWithPatches",
+  "__tests__/patch.js::modifying a draft that is also referenced from a new object nested produce scopes produceWithPatches inside plain produce",
+  "__tests__/patch.js::modifying a draft that is also referenced from a new object nested produce scopes produceWithPatches inside produceWithPatches",
+  "__tests__/patch.js::modifying a draft that is also referenced from a new object object patches are replayable",
+  "__tests__/patch.js::modifying a draft that is also referenced from a new object object patches can be reversed",
+  "__tests__/patch.js::modifying a draft that is also referenced from a new object object produces the correct patches",
+  "__tests__/patch.js::modifying a draft that is also referenced from a new object set patches are replayable",
+  "__tests__/patch.js::modifying a draft that is also referenced from a new object set patches can be reversed",
+  "__tests__/patch.js::modifying a draft that is also referenced from a new object set produces the correct patches"
+ ],
+ "pass_to_pass": null,
+ "held_out": false
+}

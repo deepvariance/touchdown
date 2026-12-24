@@ -1,0 +1,29 @@
+{
+ "repo": "https://github.com/kivikakk/comrak",
+ "license": "BSD-2-Clause",
+ "base": "4c6f9d0627d13caf31b0ff9a78fe0bbf7782abe6",
+ "fix": "d785d465cd225678229d7757859cf1881ba64bc3",
+ "link": "https://github.com/kivikakk/comrak/pull/874",
+ "date": "2026-10-15",
+ "language": "rust",
+ "setup": "cargo fetch --target \"$(rustc -vV | sed -n 's/^host: //p')\" && cargo test --no-run --lib --tests",
+ "test": "cargo test --no-fail-fast --lib --tests",
+ "format": "cargo",
+ "env": {},
+ "timeout": 240,
+ "hidden": [
+  "src/tests/wikilinks.rs"
+ ],
+ "fail_to_pass": [
+  "unit comrak::tests::wikilinks::sourcepos_embed",
+  "unit comrak::tests::wikilinks::wikilinks_ast_embed_does_not_break_image",
+  "unit comrak::tests::wikilinks::wikilinks_ast_embed_requires_wikilinks_option",
+  "unit comrak::tests::wikilinks::wikilinks_ast_embed_title_after_pipe",
+  "unit comrak::tests::wikilinks::wikilinks_ast_embed_title_before_pipe",
+  "unit comrak::tests::wikilinks::wikilinks_ast_embed_unclosed_is_text",
+  "unit comrak::tests::wikilinks::wikilinks_ast_url_and_embed",
+  "unit comrak::tests::wikilinks::wikilinks_embed_semantic_roundtrip"
+ ],
+ "pass_to_pass": null,
+ "held_out": false
+}

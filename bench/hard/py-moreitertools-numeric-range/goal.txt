@@ -1,0 +1,14 @@
+numeric_range does not agree with itself when the step is a float that is not exact.
+
+    r = numeric_range(0.0, 1.0, 0.1)
+    r[3] in r        # False
+    r.index(r[3])    # ValueError
+    r.count(r[3])    # 0
+
+    r = numeric_range(-8.732, -13.532, -2.4)
+    len(r), len(list(r))   # (3, 2)
+
+    r = numeric_range(-69.37276490678778, -29.8339073344664, 4.942357196540172)
+    len(r), len(list(r))   # (8, 9)
+
+Expected: the items that iteration produces are the truth. len() equals the number of items, r[len(r) - 1] is the last one, and for every item v at position i: v in r is true, r.index(v) is i, r[i] is v and r.count(v) is 1. Values that iteration does not produce, for example 0.3 in the first range, are not in the range and index() raises ValueError for them. This holds for rising and falling ranges.

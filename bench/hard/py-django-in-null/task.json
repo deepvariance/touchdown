@@ -1,0 +1,27 @@
+{
+ "repo": "https://github.com/django/django",
+ "license": "BSD-3-Clause",
+ "base": "e41329dc67c94a21290ba66f846ff12b0a2f958d",
+ "fix": "de37857e23ad9852f0df343ffb38a69683fd0691",
+ "link": "https://github.com/django/django/pull/22040",
+ "date": "2026-12-10",
+ "language": "python",
+ "setup": "uv venv -q --clear --python 3.13 \"$VENV\" && uv pip install -q -e .",
+ "test": "cd tests && python runtests.py --parallel 1 -v 2 lookup queries aggregation expressions",
+ "format": "unittest",
+ "env": {
+  "PYTHONPATH": "{work}",
+  "UV_EXCLUDE_NEWER": "2026-12-10T14:33:38Z"
+ },
+ "timeout": 240,
+ "hidden": [
+  "tests/lookup/tests.py"
+ ],
+ "fail_to_pass": [
+  "lookup.tests.LookupTests.test_in_append_or_isnull",
+  "lookup.tests.LookupTests.test_in_append_or_isnull_join",
+  "lookup.tests.LookupTests.test_in_negated_none"
+ ],
+ "pass_to_pass": null,
+ "held_out": true
+}

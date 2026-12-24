@@ -1,0 +1,29 @@
+{
+ "repo": "https://github.com/mitsuhiko/minijinja",
+ "license": "Apache-2.0",
+ "base": "cbf2737f5a57b3f9fd248b2037789a27428a9181",
+ "fix": "0b3884ddf949514887faa1a5fbd296365dec6926",
+ "link": "https://github.com/mitsuhiko/minijinja/pull/1020",
+ "date": "2026-11-07",
+ "language": "rust",
+ "setup": "cargo fetch --target \"$(rustc -vV | sed -n 's/^host: //p')\" && cargo test --no-run -p minijinja --all-features --tests",
+ "test": "cargo test --no-fail-fast -p minijinja --all-features --tests",
+ "format": "cargo",
+ "env": {},
+ "timeout": 240,
+ "hidden": [
+  "minijinja-go/concat_safe_test.go",
+  "minijinja/tests/inputs/concat_safe.html",
+  "minijinja/tests/inputs/concat_safe_no_autoescape.txt",
+  "minijinja/tests/snapshots/test_templates__vm@concat_safe.html.snap",
+  "minijinja/tests/snapshots/test_templates__vm@concat_safe_no_autoescape.txt.snap",
+  "minijinja/tests/test_templates.rs"
+ ],
+ "fail_to_pass": [
+  "test_templates::test_safe_concat_escapes_for_auto_escape_mode",
+  "test_templates::test_safe_concat_uses_formatter",
+  "test_templates::test_vm"
+ ],
+ "pass_to_pass": null,
+ "held_out": false
+}

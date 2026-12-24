@@ -1,0 +1,12 @@
+Routes with several parameters in one path segment, such as /date/{year}-{month}-{day}, become extremely slow for some paths that do not match. A request for "/date/" followed by a thousand "-" and a "/" keeps the server busy for a very long time, because the regular expression built by compile_path tries every way to split the text. The same happens with /files/{page}.{lang}.html, with several path parameters (/paths/{a:path}/{b:path}/{c:path}/end) and with parameters that directly follow each other (/adj/{a}{b}{c}{d}/end).
+
+Expected: such paths give a 404 quickly. What the parameters capture for matching paths must not change. The first parameter still takes as much as it can:
+
+    /date/{year}-{month}-{day}     /date/2024-Q1-05-06  ->  year "2024-Q1", month "05", day "06"
+    /posts/{slug}-{id:int}         /posts/my-post-42    ->  slug "my-post", id 42
+    /mixed/{a}-{id:int}-{b}        /mixed/foo-123-hello-world  ->  a "foo", id 123, b "hello-world"
+    /tree/{prefix:path}/{name}     prefix takes everything up to the last "/"
+    /joined/{a:path}{b:path}       /joined/hello        ->  a "hello", b ""
+    /adj/{a}{b}{c}{d}/end          /adj/abcdef/end      ->  a "abc", b "d", c "e", d "f"
+
+Host patterns such as {sub}.{dom}.example.org go through the same function and have to keep working.

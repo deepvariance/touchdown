@@ -1,0 +1,9 @@
+A spy around a function that throws undefined hides the throw.
+
+    const spy = sinon.spy(() => { throw undefined; });
+    try { spy(); } catch (e) { /* never reached */ }
+    sinon.assert.threw(spy); // AssertError: spy did not throw exception
+
+Expected: the thrown value always reaches the caller, and the call is recorded as having thrown, whatever the value is. For each of undefined, null, 0, "", false, NaN and 0n: the same value is rethrown, spy.threw() is true, and spy.threw(value) is true (also for NaN). spy.exceptions has one entry, the thrown value.
+
+This also has to be right for the calls reachable through spy.withArgs(...), both for a fake that existed when the call was made and for one created afterwards, and for nested calls: call.threw() is true only for the calls that threw. A spy that just returned undefined has threw() === false. Asking spy.threw("TypeError") after undefined or null was thrown returns false and does not crash.

@@ -1,0 +1,22 @@
+{
+ "repo": "https://github.com/chaijs/chai",
+ "license": "MIT",
+ "base": "520b98dfb5e6a9228ea6a3b66a43c40cfb931c06",
+ "fix": "6b66834cb808e385c0eb8c9448cd146e572153f5",
+ "link": "https://github.com/chaijs/chai/pull/1920",
+ "date": "2026-12-17",
+ "language": "javascript",
+ "setup": "npm ci --ignore-scripts --no-audit --no-fund --before=2026-12-17",
+ "test": "npm run build && mocha --require ./test/bootstrap/index.js --reporter json --reporter-option output=\"$REPORT\" \"test/*.js\"",
+ "format": "mocha",
+ "env": {},
+ "timeout": 240,
+ "hidden": [
+  "test/expect.js"
+ ],
+ "fail_to_pass": [
+  "expect matches each actual key only once for exact deep keys"
+ ],
+ "pass_to_pass": null,
+ "held_out": true
+}

@@ -1,0 +1,12 @@
+minimum_spanning_arborescence says that there is none, although one exists. It worked up to version 3.1.
+
+    G = nx.DiGraph()
+    G.add_weighted_edges_from([(0, 1, 1.0), (0, 2, 10.0), (0, 4, 1.0), (1, 4, 10.0),
+                               (2, 4, 0.4), (3, 1, 10.0), (4, 0, 1.0)])
+    nx.minimum_spanning_arborescence(G)  # NetworkXException: No minimum spanning arborescence in G.
+
+The right answer is 3->1, 1->4, 4->0, 0->2 with the weight 31. maximum_spanning_arborescence has the same problem with the negated weights. An existing spanning arborescence must always be found.
+
+Also:
+- The edges of the result carry the original weights exactly, also for extreme values such as 1e308 or -1e308 (with those, the functions still have to work).
+- Graphs without edges: minimal_branching returns a graph with the same nodes (also for the null graph). The two spanning arborescence functions return the graph for a single node, raise NetworkXPointlessConcept for the null graph, and raise NetworkXException "No minimum spanning arborescence in G." or "No maximum spanning arborescence in G." for two or more nodes.

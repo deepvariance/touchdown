@@ -1,0 +1,26 @@
+{
+ "repo": "https://github.com/PyCQA/isort",
+ "license": "MIT",
+ "base": "00febaee2687d592ec80a3b1b6576b0795bef105",
+ "fix": "b6f2dc5a2c84b4f293d41f399ed7a0c2aa994d43",
+ "link": "https://github.com/PyCQA/isort/pull/2730",
+ "date": "2026-10-21",
+ "language": "python",
+ "setup": "uv venv -q --clear --python 3.12 \"$VENV\" && uv pip install -q -e . pytest pytest-mock hypothesis natsort black colorama",
+ "test": "python -m pytest -q -p no:cacheprovider --junitxml=\"$REPORT\" tests/unit",
+ "format": "junit",
+ "env": {
+  "PYTHONPATH": "{work}",
+  "SETUPTOOLS_SCM_PRETEND_VERSION": "8.0.0",
+  "UV_EXCLUDE_NEWER": "2026-10-21T21:49:47Z"
+ },
+ "timeout": 240,
+ "hidden": [
+  "tests/unit/test_regressions.py"
+ ],
+ "fail_to_pass": [
+  "tests.unit.test_regressions::test_indented_imports_followed_by_less_indented_import_issue_2010"
+ ],
+ "pass_to_pass": null,
+ "held_out": false
+}

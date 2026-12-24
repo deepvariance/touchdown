@@ -1,0 +1,10 @@
+The websocket client checks the handshake answer of the server with assert statements.
+
+- "Connection: keep-alive, Upgrade" is a valid answer, because the header is a comma separated list, but websocket_connect fails with a misleading StreamClosedError.
+- With python -O the asserts are gone, and an answer with a wrong Sec-WebSocket-Accept is taken as a working connection.
+
+Expected:
+- Connection is read as a list of tokens, and it is enough if one of them is "upgrade" in any case. The value of Upgrade is compared without regard to case.
+- If the Connection, Upgrade or Sec-WebSocket-Accept header is missing or wrong, the future returned by websocket_connect fails with tornado.websocket.WebSocketError, and the message names the header (for example "Invalid Connection header in handshake response").
+- An extension in the answer that the client does not support also ends in a WebSocketError from websocket_connect.
+- In all these cases the client closes the connection to the server.

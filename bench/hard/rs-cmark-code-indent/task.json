@@ -1,0 +1,30 @@
+{
+ "repo": "https://github.com/pulldown-cmark/pulldown-cmark",
+ "license": "MIT",
+ "base": "3baf7489acda55a140d7a0f0f2b2ece18875b013",
+ "fix": "10e55b363167168c217d4d7c194c7c911ddeb9a1",
+ "link": "https://github.com/pulldown-cmark/pulldown-cmark/pull/1159",
+ "date": "2026-09-29",
+ "language": "rust",
+ "setup": "cargo fetch --target \"$(rustc -vV | sed -n 's/^host: //p')\" && cargo test --no-run -p pulldown-cmark --tests",
+ "test": "cargo test --no-fail-fast -p pulldown-cmark --tests",
+ "format": "cargo",
+ "env": {},
+ "timeout": 240,
+ "hidden": [
+  "pulldown-cmark/tests/html.rs",
+  "pulldown-cmark/tests/suite/regression.rs"
+ ],
+ "fail_to_pass": [
+  "html::issue_1131_crlf",
+  "html::newline_in_code",
+  "html::newline_within_code",
+  "lib::suite::regression::regression_test_242",
+  "lib::suite::regression::regression_test_243",
+  "lib::suite::regression::regression_test_244",
+  "lib::suite::regression::regression_test_245",
+  "lib::suite::regression::regression_test_246"
+ ],
+ "pass_to_pass": null,
+ "held_out": true
+}

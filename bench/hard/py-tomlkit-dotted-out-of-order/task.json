@@ -1,0 +1,25 @@
+{
+ "repo": "https://github.com/python-poetry/tomlkit",
+ "license": "MIT",
+ "base": "543fcef39c6aceb4f5ebca15ec0def00d5568386",
+ "fix": "f91f20ca955cb526b154cc58fb937c4be68a2bc1",
+ "link": "https://github.com/python-poetry/tomlkit/pull/717",
+ "date": "2026-11-24",
+ "language": "python",
+ "setup": "uv venv -q --clear --python 3.12 \"$VENV\" && uv pip install -q -e . pytest pyyaml",
+ "test": "python -m pytest -q -p no:cacheprovider --junitxml=\"$REPORT\" tests --ignore=tests/test_toml_tests.py",
+ "format": "junit",
+ "env": {
+  "PYTHONPATH": "{work}",
+  "UV_EXCLUDE_NEWER": "2026-11-24T06:59:36Z"
+ },
+ "timeout": 240,
+ "hidden": [
+  "tests/test_toml_document.py"
+ ],
+ "fail_to_pass": [
+  "tests.test_toml_document::test_valid_out_of_order_table_header_after_dotted_keys"
+ ],
+ "pass_to_pass": null,
+ "held_out": false
+}

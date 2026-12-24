@@ -1,0 +1,26 @@
+{
+ "repo": "https://github.com/tobymao/sqlglot",
+ "license": "MIT",
+ "base": "6f90b498078d65515bf57cf71c94332daf282009",
+ "fix": "52763cdd96d5d6d4e7d8f06213c586ebfec8c711",
+ "link": "https://github.com/tobymao/sqlglot/pull/8843",
+ "date": "2026-10-30",
+ "language": "python",
+ "setup": "uv venv -q --clear --python 3.12 \"$VENV\" && uv pip install -q -e '.[dev]' pytest pytest-xdist",
+ "test": "python -m pytest -q -p no:cacheprovider --junitxml=\"$REPORT\" tests/dialects tests/test_optimizer.py tests/test_parser.py tests/test_transforms.py tests/test_build.py",
+ "format": "junit",
+ "env": {
+  "PYTHONPATH": "{work}",
+  "UV_EXCLUDE_NEWER": "2026-10-30T14:09:27Z"
+ },
+ "timeout": 240,
+ "hidden": [
+  "tests/dialects/test_sqlite.py"
+ ],
+ "fail_to_pass": [
+  "tests.dialects.test_sqlite.TestSQLite::test_subquery_modifier_conflicts",
+  "tests.dialects.test_sqlite.TestSQLite::test_subquery_modifiers"
+ ],
+ "pass_to_pass": null,
+ "held_out": false
+}

@@ -1,0 +1,9 @@
+Line numbers are wrong for sources with unusual whitespace, and printing the error can even crash.
+
+GraphQL has only three line terminators: \r\n, \n and \r. Source.get_location() uses str.splitlines(), which also splits at \v, \f, \x1c to \x1e, \x85, \u2028 and \u2029. Three problems follow:
+
+1. str(error) can raise IndexError, for example after parse('"Q\x0b}uery qu MOBILEu@ { __ com'), because the reported line does not exist for the printer.
+2. The character right after a line break is reported on the line before. Source("a\nb").get_location(2) should be (2, 1), and the same for "a\rb" at 2 and "a\r\nb" at 3.
+3. print_block_string() has the same mistake: a value like "a\vb" should be printed on a single line as """a\vb""".
+
+Characters that are not GraphQL line terminators stay on the same line: for Source("x\vy"), position 3 is (1, 4).

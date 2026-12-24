@@ -1,0 +1,5 @@
+is_end_stream() on a response body gives the wrong answer if the connection fails after the response was complete.
+
+A client sends a request and keeps its request body open. The server answers with HEADERS and END_STREAM, so the response is complete. Then the connection gets a GOAWAY that closes the stream, or the peer closes the connection (EOF). After that response.body().is_end_stream() returns false. It should be true, and reading the body should give no data, no trailers and no error.
+
+An RST_STREAM that comes after END_STREAM is already handled this way; GOAWAY and EOF should be too. The sending side must still see the error: with GOAWAY(INTERNAL_ERROR), poll_reset on the send stream returns that reason.

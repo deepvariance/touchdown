@@ -1,0 +1,25 @@
+{
+ "repo": "https://github.com/sinonjs/sinon",
+ "license": "BSD-3-Clause",
+ "base": "1c18b8cfe5310a5ac3121b834241f32860758e87",
+ "fix": "eaa80fc715f4faa7b3b7d7ec3cf5194fd3097179",
+ "link": "https://github.com/sinonjs/sinon/pull/2763",
+ "date": "2026-11-27",
+ "language": "javascript",
+ "setup": "npm ci --ignore-scripts --no-audit --no-fund --before=2026-11-27",
+ "test": "node ./build.cjs && mocha --reporter json --reporter-option output=\"$REPORT\" \"test/{src,issues}/**/*-test.js\"",
+ "format": "mocha",
+ "env": {},
+ "timeout": 240,
+ "hidden": [
+  "test/issues/issues-test.js",
+  "test/src/spy-test.js"
+ ],
+ "fail_to_pass": [
+  "issues #2471 - a spy should record a thrown undefined as having thrown",
+  "spy .threw returns true for every falsy thrown value",
+  "spy recursive calls records thrown undefined in matching and backfilled calls"
+ ],
+ "pass_to_pass": null,
+ "held_out": true
+}

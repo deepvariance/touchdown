@@ -1,0 +1,29 @@
+{
+ "repo": "https://github.com/graphql-python/graphql-core",
+ "license": "MIT",
+ "base": "f9bdf7c5c728a04bd3f27bfb8d394e9ac95751e2",
+ "fix": "8e04855460d3e045842b464fb914689b990780be",
+ "link": "https://github.com/graphql-python/graphql-core/pull/295",
+ "date": "2026-11-05",
+ "language": "python",
+ "setup": "uv venv -q --clear --python 3.12 \"$VENV\" && uv pip install -q -e . --group test pytest-benchmark",
+ "test": "python -m pytest -q -p no:cacheprovider --junitxml=\"$REPORT\" tests",
+ "format": "junit",
+ "env": {
+  "PYTHONPATH": "{work}/src",
+  "UV_EXCLUDE_NEWER": "2026-11-05T20:23:48Z"
+ },
+ "timeout": 240,
+ "hidden": [
+  "tests/error/test_print_location.py",
+  "tests/language/test_block_string.py",
+  "tests/language/test_source.py"
+ ],
+ "fail_to_pass": [
+  "tests.error.test_print_location.describe_print_location::prints_locations_from_get_location_on_non_graphql_line_breaks",
+  "tests.language.test_block_string.describe_print_block_string::treats_non_graphql_line_breaks_as_single_line",
+  "tests.language.test_source.describe_source::counts_only_graphql_line_terminators_for_locations"
+ ],
+ "pass_to_pass": null,
+ "held_out": true
+}

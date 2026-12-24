@@ -1,0 +1,17 @@
+Patches go missing when a draft is also referenced from a new object.
+
+    const base = {a: {x: 1}}
+    const [next, patches] = produceWithPatches(base, d => {
+      d.b = {inner: d.a}
+      d.a.x = 2
+    })
+
+next is right, but patches only holds {op: "add", path: ["b"], value: {inner: {x: 2}}}. The change at ["a", "x"] is missing, so applyPatches(base, patches) gives a.x === 1. Expected patches, in this order: replace ["a", "x"] with 2, then add ["b"]. The inverse patches need the matching replace back to 1 and then the remove of ["b"].
+
+The same is true when the new value is an array item (d.a.x = 2; d.list.push({inner: d.a}) should give the add for ["list", 0] followed by the replace for ["a", "x"]), a new Map or a new Set, and when produce / produceWithPatches calls are nested in each other.
+
+Related bug, with autoFreeze off: if one draft is referenced several times from a new object, another draft nested in the new data can stay unfinished:
+
+    produce({a: {x: 1}, b: {y: 2}}, d => ({r1: d.a, r2: d.a, r3: d.a, nested: {b: d.b}}))
+
+Here nested.b is still a revoked draft in the result. No draft may be left in the result, however often another one is repeated. This also has to hold when the drafts were modified and when the repeated references live in a different new object.

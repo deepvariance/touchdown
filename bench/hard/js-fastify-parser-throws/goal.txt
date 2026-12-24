@@ -1,0 +1,9 @@
+A custom content type parser that throws synchronously crashes the whole process.
+
+    fastify.addContentTypeParser('application/json', { parseAs: 'string' }, (req, body, done) => {
+      throw new Error('parser boom')
+    })
+
+A POST with that content type ends in an uncaught exception. setErrorHandler never sees it. It happens both for stream parsers (no parseAs) and for parseAs 'string' or 'buffer'. The same throw from a route handler or a hook becomes a 500 response, and a parser that returns a rejected promise is also handled fine.
+
+Expected: a synchronous throw in a parser is treated like any other request error. The example should answer 500 with "message": "parser boom", and if the thrown error has a statusCode (for example 413) that status is used.

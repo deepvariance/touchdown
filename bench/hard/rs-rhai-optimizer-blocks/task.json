@@ -1,0 +1,22 @@
+{
+ "repo": "https://github.com/rhaiscript/rhai",
+ "license": "Apache-2.0",
+ "base": "f6a38e14c3f2f28a04da832366e58d95a2c6beeb",
+ "fix": "f66a4d15153cfc124ade4b24cee50839ae15450d",
+ "link": "https://github.com/rhaiscript/rhai/pull/1225",
+ "date": "2026-11-25",
+ "language": "rust",
+ "setup": "cargo fetch --target \"$(rustc -vV | sed -n 's/^host: //p')\" && cargo test --no-run --tests",
+ "test": "cargo test --no-fail-fast --tests",
+ "format": "cargo",
+ "env": {},
+ "timeout": 240,
+ "hidden": [
+  "tests/optimizer.rs"
+ ],
+ "fail_to_pass": [
+  "optimizer::test_optimizer_preserve_result"
+ ],
+ "pass_to_pass": null,
+ "held_out": false
+}

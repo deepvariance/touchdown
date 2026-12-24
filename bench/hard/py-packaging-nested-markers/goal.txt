@@ -1,0 +1,7 @@
+A marker with very many nested parentheses raises a bare RecursionError:
+
+    nested = "(" * 500 + 'python_version > "3"' + ")" * 500
+    Marker(nested)                  # RecursionError
+    Requirement("foo; " + nested)   # RecursionError
+
+Callers expect InvalidMarker and InvalidRequirement for bad input. Please put a fixed limit on the depth: a module constant _MAX_MARKER_NESTING = 200 in packaging/_parser.py. Exactly that many levels still parse. One more, or 10000, raises InvalidMarker from Marker() and InvalidRequirement from Requirement(), with a message that contains "nested more than" (for example "Marker expression is nested more than 200 levels deep").

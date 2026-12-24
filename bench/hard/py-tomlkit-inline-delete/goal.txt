@@ -1,0 +1,9 @@
+Deleting one of several dotted keys in an inline table writes invalid TOML.
+
+    doc = tomlkit.parse("x = {a.b.c = 1, a.b.d = 2}\n")
+    del doc["x"]["a"]["b"]["c"]
+    tomlkit.dumps(doc)    # x = {a.b = {}, a.b.d = 2}
+
+This defines a.b twice, and neither tomllib nor tomlkit can read it back (Key "b" already exists). It happens for the first, a middle or the last key, and with deeper prefixes (a.b.c.d and a.b.c.e).
+
+Expected: what is written can be parsed again and is equal to the document in memory, here {'x': {'a': {'b': {'d': 2}}}}. If all the keys are deleted one after the other, the table that is left is empty, a.b still exists, and the output is still valid.

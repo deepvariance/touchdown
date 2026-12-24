@@ -1,0 +1,9 @@
+Combining conditions with XOR picks the wrong join type, so rows go missing. (Django ticket 37438.)
+
+BaseA has a nullable foreign key "a". Take one row with a relation and one without:
+
+    BaseA.objects.filter(Q(a__f1__isnull=False) ^ Q(pk=without_relation.pk))
+
+should return both rows, but the query uses an INNER JOIN, and that removes the row without a relation. Expected: one LEFT OUTER JOIN and both rows. The negated form has the same problem: ~(Q(a__f1__isnull=True) ^ Q(pk=without_relation.pk)) should return both rows with one LEFT OUTER JOIN too.
+
+If every part of a plain XOR needs the related row, an INNER JOIN is still right and should be kept: Q(a__f1="match") ^ Q(a__f2="other") uses one INNER JOIN. AND and OR do not change.

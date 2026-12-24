@@ -1,0 +1,6 @@
+An inline (?i) flag in one pattern makes the other patterns case sensitive. With the files foo-bar, foo-BAR and FOO-BAR:
+
+    fd 'foo' --and 'bar'       # finds all three
+    fd '(?i)foo' --and 'bar'   # finds only foo-bar
+
+Expected: the second command finds all three too, and so do 'foo' --and '(?i)bar' and '(?i:foo)' --and 'bar'. Smart case should only become case sensitive if the user really typed an upper case letter in a pattern, as in '(?i)Foo' --and 'bar', which finds only foo-bar. The options --ignore-case and --case-sensitive keep their meaning.

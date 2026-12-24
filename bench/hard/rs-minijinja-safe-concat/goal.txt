@@ -1,0 +1,11 @@
+With auto escaping on, joining a safe string with another one loses the "safe" mark, so safe content is escaped again:
+
+    {% set s = "<s>"|safe %}{{ s ~ a }}      (a = "<a>")
+
+prints &lt;s&gt;&lt;a&gt;. Jinja2 prints <s>&lt;a&gt;. Results of macros and {% set %} blocks are hit too. (This is about the Rust version; the Go port in the same repository can be left alone.)
+
+Expected, for "~" and for "+" on strings:
+- If at least one side is safe and auto escaping is on, the other side is escaped if it is not safe, and the result is a safe string. {{ a ~ s ~ a }} gives &lt;a&gt;<s>&lt;a&gt;, two safe strings are joined as they are, and s ~ 42 is <s>42, s ~ none is <s>None. An undefined value adds nothing, but is an error with strict undefined behaviour.
+- The other side is escaped the way the active mode does it when it prints a value, including a formatter set by the user. In a .js template {{ s ~ a }} gives <s>"<a>".
+- Two unsafe values still give an unsafe string, which is escaped once when printed.
+- Without auto escaping nothing is escaped, and the result is only safe if both sides are. So in a .txt template {{ (a ~ s)|escape }} escapes everything, and {{ (s ~ s)|escape }} gives <s><s>.

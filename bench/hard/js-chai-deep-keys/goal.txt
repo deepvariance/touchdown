@@ -1,0 +1,7 @@
+Deep key assertions can match the same entry twice.
+
+    expect(new Set([{id: 1}, {id: 2}])).to.have.all.deep.keys([{id: 1}, {id: 1}])
+
+passes, although the set has no second {id: 1} and nothing asked for {id: 2}. Maps have the same problem.
+
+Expected: for the exact form (have.all.deep.keys) every actual key may satisfy only one expected key, so the example above must fail for sets and maps, while a set that really holds two separate {id: 1} objects still passes with those keys. The looser forms do not change: include.deep.keys([{id: 1}, {id: 1}]) and any.deep.keys(...) still pass on the set above. Passing the very same object reference twice in the expected list keeps working as it does today.

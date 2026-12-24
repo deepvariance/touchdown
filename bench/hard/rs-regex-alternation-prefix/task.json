@@ -1,0 +1,22 @@
+{
+ "repo": "https://github.com/rust-lang/regex",
+ "license": "Apache-2.0",
+ "base": "94ac45b2a6e7b1c30927feb5b66c5ded5b7ad447",
+ "fix": "3d79fe92666a9f191d7677ebc123ac165eac200c",
+ "link": "https://github.com/rust-lang/regex/pull/1401",
+ "date": "2026-11-07",
+ "language": "rust",
+ "setup": "cargo fetch --target \"$(rustc -vV | sed -n 's/^host: //p')\" && cargo test --no-run -p regex -p regex-syntax --lib --tests",
+ "test": "cargo test --no-fail-fast -p regex -p regex-syntax --lib --tests",
+ "format": "cargo",
+ "env": {},
+ "timeout": 240,
+ "hidden": [
+  "testdata/regression.toml"
+ ],
+ "fail_to_pass": [
+  "integration::suite_string::default"
+ ],
+ "pass_to_pass": null,
+ "held_out": true
+}

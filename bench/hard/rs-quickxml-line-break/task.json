@@ -1,0 +1,25 @@
+{
+ "repo": "https://github.com/tafia/quick-xml",
+ "license": "MIT",
+ "base": "2361d401be9cabb19d2067053eadf52e4ee0ac4f",
+ "fix": "b6ec1105d04e7bb6e0d6b919aec131a60a0c13b2",
+ "link": "https://github.com/tafia/quick-xml/pull/1070",
+ "date": "2026-12-14",
+ "language": "rust",
+ "setup": "cargo fetch --target \"$(rustc -vV | sed -n 's/^host: //p')\" && cargo test --no-run --all-features --tests",
+ "test": "cargo test --no-fail-fast --all-features --tests",
+ "format": "cargo",
+ "env": {},
+ "timeout": 240,
+ "hidden": [
+  "tests/serde-se.rs"
+ ],
+ "fail_to_pass": [
+  "serde_se::write_serializable::after_element::empty_seq",
+  "serde_se::write_serializable::after_element::none",
+  "serde_se::write_serializable::after_element::number_text_variant",
+  "serde_se::write_serializable::none_after_start"
+ ],
+ "pass_to_pass": null,
+ "held_out": false
+}

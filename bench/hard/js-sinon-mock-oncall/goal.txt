@@ -1,0 +1,13 @@
+When several expectations with onCall() are set on the same mocked method, only the first one gives its value back.
+
+    const mock = sinon.mock(object);
+    mock.expects("accumulate").withArgs("first thing").onCall(0).callsFake(t => `mock-added ${t}`);
+    mock.expects("accumulate").withArgs("second thing").onCall(1).callsFake(t => `mock-added ${t}`);
+    mock.expects("accumulate").withArgs("third thing").onCall(2).callsFake(t => `mock-added ${t}`);
+
+    object.accumulate("first thing");   // "mock-added first thing"
+    object.accumulate("second thing");  // undefined, expected "mock-added second thing"
+    object.accumulate("third thing");   // undefined, expected "mock-added third thing"
+    mock.verify();
+
+The number given to onCall() should be the number of the call to the mocked method, counted over all its expectations, so all three calls return their value and verify() passes. The mocked method itself must not run.

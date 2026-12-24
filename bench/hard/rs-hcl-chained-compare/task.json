@@ -1,0 +1,25 @@
+{
+ "repo": "https://github.com/martinohmann/hcl-rs",
+ "license": "Apache-2.0",
+ "base": "3931181ef2fea8aa00503e44a2e60c839b09faad",
+ "fix": "e749b2d3ee0aa941b8eabc0a976b77daea35a7c2",
+ "link": "https://github.com/martinohmann/hcl-rs/pull/569",
+ "date": "2026-10-29",
+ "language": "rust",
+ "setup": "cargo fetch --target \"$(rustc -vV | sed -n 's/^host: //p')\" && cargo test --no-run --workspace --tests",
+ "test": "cargo test --no-fail-fast --workspace --tests",
+ "format": "cargo",
+ "env": {},
+ "timeout": 240,
+ "hidden": [
+  "crates/hcl-edit/src/parser/tests.rs",
+  "crates/hcl-rs/tests/eval.rs"
+ ],
+ "fail_to_pass": [
+  "eval::eval_chained_comparisons",
+  "unit hcl_edit::parser::tests::binary_ops",
+  "unit hcl_edit::parser::tests::roundtrip_expr"
+ ],
+ "pass_to_pass": null,
+ "held_out": false
+}

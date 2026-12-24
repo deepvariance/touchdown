@@ -1,0 +1,9 @@
+GFM autolinks (bare URLs) handle parentheses differently from GitHub.
+
+- https://example.com/app?_g=(time:(from:now-15m,to:now)) loses its final ")". The whole text should be the link.
+- "(see https://example.com/app?_g=(time:(from:now-15m,to:now)))" should link everything up to the balanced "))" and leave only the last ")" outside.
+- http://example.com/a(b should be linked as a whole; today the link stops at the "(". The same for "www.example.com/a(b c", where the link is www.example.com/a(b.
+- http://example.com/a(b)) links http://example.com/a(b) and leaves one ")" outside.
+- http://example.com/a)b(c) links http://example.com/a)b(c and leaves the last ")" outside: parentheses are counted over the whole link, and only trailing closing ones that are too many are cut off.
+
+The other rules for the end of an autolink (trailing punctuation, trailing entity references such as &a;) stay as they are. While you are there: a link followed by many entity references, like "http://a.b/" + "&a;" repeated 20000 times, takes quadratic time today. It has to be fast, with none of the "&a;" in the link.

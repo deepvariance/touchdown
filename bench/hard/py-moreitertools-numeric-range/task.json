@@ -1,0 +1,26 @@
+{
+ "repo": "https://github.com/more-itertools/more-itertools",
+ "license": "MIT",
+ "base": "30ada7dd597316a3ef967911477e0a1d9f55eefe",
+ "fix": "bc8be1013ac90fe3c1df8aae646b02605d578818",
+ "link": "https://github.com/more-itertools/more-itertools/pull/1248",
+ "date": "2026-09-02",
+ "language": "python",
+ "setup": "uv venv -q --clear --python 3.12 \"$VENV\" && uv pip install -q -e . pytest",
+ "test": "python -m pytest -q -p no:cacheprovider --junitxml=\"$REPORT\" tests",
+ "format": "junit",
+ "env": {
+  "PYTHONPATH": "{work}",
+  "UV_EXCLUDE_NEWER": "2026-09-02T16:04:43Z"
+ },
+ "timeout": 240,
+ "hidden": [
+  "tests/test_more.py"
+ ],
+ "fail_to_pass": [
+  "tests.test_more.NumericRangeTests::test_contains_items_with_inexact_step",
+  "tests.test_more.NumericRangeTests::test_len_matches_iteration"
+ ],
+ "pass_to_pass": null,
+ "held_out": false
+}

@@ -1,0 +1,33 @@
+{
+ "repo": "https://github.com/pallets/click",
+ "license": "BSD-3-Clause",
+ "base": "bb695aaecdef95832d167fc1d508921745aa824e",
+ "fix": "8c73ff134480f436faa0d041bd19aaf949aac22c",
+ "link": "https://github.com/pallets/click/pull/3884",
+ "date": "2026-10-06",
+ "language": "python",
+ "setup": "uv venv -q --clear --python 3.12 \"$VENV\" && uv pip install -q -e . pytest",
+ "test": "python -m pytest -q -p no:cacheprovider --junitxml=\"$REPORT\" tests",
+ "format": "junit",
+ "env": {
+  "PYTHONPATH": "{work}/src",
+  "UV_EXCLUDE_NEWER": "2026-10-06T20:59:00Z"
+ },
+ "timeout": 240,
+ "hidden": [
+  "tests/test_options.py"
+ ],
+ "fail_to_pass": [
+  "tests.test_options::test_missing_envvar_sequence[-'--units']",
+  "tests.test_options::test_missing_envvar_sequence[envvar1-'--units' (env var: 'UNITS')]",
+  "tests.test_options::test_missing_envvar_sequence[envvar2-'--units' (env var: 'WEATHER_UNITS', 'UNITS')]",
+  "tests.test_options::test_missing_envvar_sequence[envvar3-'--units' (env var: 'WEATHER_UNITS', 'UNITS')]",
+  "tests.test_options::test_missing_envvar_sequence[envvar4-'--units']",
+  "tests.test_options::test_show_envvar_empty[None-  --units TEXT\\n-]",
+  "tests.test_options::test_show_envvar_empty[None-  --units TEXT\\n-envvar1]",
+  "tests.test_options::test_show_envvar_empty[WEATHER-  --units TEXT  [env var: WEATHER_UNITS]\\n-]",
+  "tests.test_options::test_show_envvar_empty[WEATHER-  --units TEXT  [env var: WEATHER_UNITS]\\n-envvar1]"
+ ],
+ "pass_to_pass": null,
+ "held_out": false
+}
