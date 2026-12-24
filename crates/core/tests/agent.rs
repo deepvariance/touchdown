@@ -1142,3 +1142,27 @@ fn work_that_goes_in_circles_is_told_to_step_back() {
     assert_eq!(chats[first]["reasoning_effort"], "high");
     assert_eq!(told(chats.last().unwrap()), 1, "it counts anew");
 }
+
+#[test]
+fn unfinished_thoughts_are_no_answer() {
+    let thought = "The loop starts at one, so maybe the";
+    let echo = |text: &str| {
+        let d = json!({"choices": [{"index": 0, "delta": {"reasoning_content": thought, "content": text}}]});
+        let end = json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]});
+        Reply::Raw(200, format!("data: {d}\n\ndata: {end}\n\ndata: [DONE]\n\n"))
+    };
+    let b = Bed::script(
+        &calc(),
+        vec![echo(thought), echo(""), edit("calc.py", "a - b", "a + b"), Reply::text("Fixed.")],
+    );
+    assert_eq!(b.agent().turn("fix add").unwrap(), Outcome::Passed);
+    assert_eq!(
+        b.chats().last().unwrap()["messages"].to_string().matches("You stopped before you answered").count(),
+        2
+    );
+
+    // It does not ask for ever.
+    let b = Bed::script(&calc(), vec![echo(""), echo(""), echo("")]);
+    assert_eq!(b.agent().turn("hello").unwrap(), Outcome::Finished);
+    assert_eq!(b.chats().len(), 3);
+}

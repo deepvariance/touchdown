@@ -6,7 +6,7 @@ measured the same way for all of them and no agent sees the real key. Tests are 
 
     TENSORFACTORY_API_KEY=... python3 bench/compare.py --agents touchdown,opencode,claude --runs 3 --limit 1.00
 """
-import argparse, concurrent.futures, http.client, http.server, json, os, pathlib, random, shutil, statistics
+import argparse, concurrent.futures, http.client, http.server, json, os, pathlib, random, re, shutil, statistics
 import subprocess, sys, tempfile, threading, time
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -43,7 +43,7 @@ def meter(model, key, prices, limit):
             run, _, path = self.path.lstrip("/").partition("/")
             chat = path.split("?")[0].endswith(("chat/completions", "/messages"))
             with lock:
-                bill = bills.setdefault(run, {"calls": 0, "input": 0, "cached": 0, "output": 0, "model_seconds": 0})
+                bill = bills.setdefault(run, {"calls": 0, "input": 0, "cached": 0, "output": 0, "model_seconds": 0, "ends": {}})
                 spent = sum(cost(b, prices) for b in bills.values())
             if chat and spent > limit:
                 refused.add(run)
@@ -69,6 +69,7 @@ def meter(model, key, prices, limit):
                     self.send_header(h, r.getheader(h))
             self.end_headers()
             use = {}
+            end = "none"  # how the answer ended, as the server says it
             keep = b""
             while True:
                 line = r.readline()
@@ -79,12 +80,15 @@ def meter(model, key, prices, limit):
                     self.wfile.write(line); self.wfile.flush()
                 except OSError:
                     pass
+                found = re.search(rb'"(?:finish_reason|stop_reason)":\s*"(\w+)"', line)
+                end = found[1].decode() if found else end
                 for t in (line[5:] if line.startswith(b"data:") else b"",):
                     use = self.usage(t, use)
             use = use or self.usage(keep, {})
             if chat:
                 with lock:
                     bill["calls"] += 1
+                    bill["ends"][end] = bill["ends"].get(end, 0) + 1
                     bill["model_seconds"] = round(bill["model_seconds"] + time.time() - began, 1)
                     bill["input"] += use.get("input", 0)
                     bill["cached"] += use.get("cached", 0)

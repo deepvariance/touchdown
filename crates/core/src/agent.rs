@@ -188,6 +188,19 @@ enum Why {
 /// Said when the work goes in circles.
 const STEP_BACK: &str = "(Automatic, not written by the user.) You have made many calls without finishing. Stop collecting output and think it through before the next call: what do you know for certain, which of your assumptions has not held, and what is the smallest change that solves the task? Read the whole function instead of tracing it again. Remove code that you added only to look at things. Then make the change, or, if the work is done, finish now with a short answer.";
 
+const GO_ON: &str = "(Automatic, not written by the user.) You stopped before you answered. Go on with the task: make the next call. If the work is done, say so in a short answer.";
+
+/// Whether the model stopped while it was still thinking. Some servers then send the thoughts once more
+/// as the answer, broken off in the middle. That must never count as finished work.
+fn no_answer(m: &Message) -> bool {
+    match m {
+        Message::Assistant { text, reasoning, calls, .. } => {
+            calls.is_empty() && (text.trim().is_empty() || text.trim() == reasoning.trim())
+        }
+        _ => false,
+    }
+}
+
 /// Notices work that goes in circles: the same output again and again, or very many steps.
 #[derive(Default)]
 struct Circles {
@@ -706,6 +719,7 @@ impl Agent {
         let mut repeats: HashMap<String, usize> = HashMap::new();
         let mut held = 0;
         let mut circles = Circles::default();
+        let mut silent = 0;
         for _ in 0..self.max_steps {
             self.tools.cancel.check()?;
             self.read_inbox();
@@ -730,6 +744,11 @@ impl Agent {
                     self.push(Message::user(
                         "(Your answer reached the length limit. Continue where you stopped.)",
                     ));
+                    continue;
+                }
+                if no_answer(&reply.message) && silent < 2 {
+                    silent += 1;
+                    self.push(Message::user(GO_ON));
                     continue;
                 }
                 if !self.tools.unchecked.swap(false, Ordering::Relaxed) || self.tools.check.is_none() {
@@ -792,6 +811,7 @@ impl Agent {
                 continue;
             }
 
+            silent = 0;
             let ui = self.tools.ui.clone();
             let began = Instant::now();
             let results = self.tools.run_all(&calls, &mut || wait_for_save(&*ui));

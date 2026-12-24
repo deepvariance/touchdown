@@ -535,7 +535,7 @@ def run_one(task, n, o, port, prices):
         with short_tmp() as tmp:
             env["TMPDIR"] = tmp + "/"
             code, out, err, secs = execute(cmd, work, env, o.timeout)
-        b = dict(compare.bills.get(run) or {"calls": 0, "input": 0, "cached": 0, "output": 0, "model_seconds": 0})
+        b = dict(compare.bills.get(run) or {"calls": 0, "input": 0, "cached": 0, "output": 0, "model_seconds": 0, "ends": {}})
         changed = put_back(task, work)
         got, _, text, judged = test(task, work, place / "judge")
         r = verdict(valid["hidden"], valid["keep"], got)

@@ -34,6 +34,7 @@ Faster and cheaper.
 - `cargo test` counts as the check when the check is `cargo test -q`, so it does not run again
 - When the check is slow, the closest tests run first. The whole check always has the last word
 - `/effort` sets how long the model thinks. By default it thinks harder once the check has failed
+- A model that stops in the middle of its thoughts is told to go on. Before, Touchdown could take the broken-off thoughts for the final answer
 - When the agent goes in circles, Touchdown notices, tells the model to step back, and lets it think longer
 - Better use of the cache at Anthropic, OpenAI and OpenRouter. `touchdown stats` says when a cache was lost, and why
 - DeepSeek's own API refused requests after the model had been thinking. Fixed
