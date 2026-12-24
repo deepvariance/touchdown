@@ -56,6 +56,7 @@ Extend
   touchdown skills add <link>    add one: a GitHub link, owner/repo, or a line with npx skills add
   touchdown skills remove <name>
   touchdown mcp                  list tool servers
+  touchdown mcp login <name>     sign in to a tool server in the browser; logout ends it
   touchdown trust | untrust      let this project's own instructions, tools, hooks and skills count
 
 More
@@ -237,15 +238,33 @@ fn start(raw: Vec<String>) -> Res {
             ok()
         }
         "mcp" => {
-            println!("Your tool servers are read from {}", home.path("mcp.json").display());
             let mut list = touchdown_core::mcp::read(&home.path("mcp.json"))?;
             if let Ok(r) = config::project_root(&dir)
                 && project_extras(&r).is_some_and(|x| Trust(&home).has(&x.name, &x.print))
             {
                 list.extend(touchdown_core::mcp::read(&r.join(".mcp.json"))?);
             }
+            match a.words.first().map(String::as_str) {
+                None => println!("Your tool servers are read from {}", home.path("mcp.json").display()),
+                Some(w @ ("login" | "logout")) => {
+                    let name = a.words.get(1).ok_or(format!("Which one? touchdown mcp {w} <name>"))?;
+                    let name = touchdown_core::mcp::clean_name(name);
+                    list.retain(|s| s.name == name);
+                    list.truncate(1);
+                    let Some(s) = list.first() else {
+                        return Err(format!(
+                            "There is no tool server `{name}`. See them all: touchdown mcp. A project's own servers count after `touchdown trust`."
+                        ));
+                    };
+                    if w == "logout" {
+                        return setup::mcp_logout(&home, s);
+                    }
+                    setup::mcp_login(&home, s)?;
+                }
+                Some(w) => return Err(format!("`{w}` is not a command for tool servers: login or logout.")),
+            }
             let here = dir.canonicalize().map_err(|e| e.to_string())?;
-            let (up, down) = touchdown_core::mcp::start_all(&list, &here);
+            let (up, down) = touchdown_core::mcp::start_all(&list, &here, &home);
             for s in &up {
                 let names: Vec<_> = s.tools.iter().map(|t| t.name.as_str()).collect();
                 println!("{} {} {}", green("✓"), s.name, dim(&clean(&names.join(", "))));

@@ -11,12 +11,14 @@ pub struct Answer {
     pub status: u16,
     /// The session the server opened for us.
     pub session: Option<String>,
+    /// What a server that wants a sign-in says about it (`WWW-Authenticate`).
+    pub challenge: String,
     /// The message that ended the wait, if any.
     pub message: Option<Value>,
 }
 
 enum Part {
-    Head(u16, Option<String>),
+    Head(u16, Option<String>, String),
     Message(Value),
     Failed(String),
     End,
@@ -95,7 +97,9 @@ pub fn post(
         };
         let head = |n: &str| r.headers().get(n).and_then(|v| v.to_str().ok()).map(String::from);
         let stream = head("content-type").is_some_and(|t| t.contains("event-stream"));
-        let _ = tx.send(Part::Head(r.status().as_u16(), head("mcp-session-id")));
+        let wants = r.headers().get_all("www-authenticate").iter().filter_map(|v| v.to_str().ok());
+        let wants = wants.collect::<Vec<_>>().join(", ");
+        let _ = tx.send(Part::Head(r.status().as_u16(), head("mcp-session-id"), wants));
         let body = BufReader::new(r.into_body().into_reader());
         if stream {
             return events(body, &tx);
@@ -112,7 +116,9 @@ pub fn post(
     loop {
         cancel.check()?;
         match rx.recv_timeout(Duration::from_millis(40)) {
-            Ok(Part::Head(status, session)) => (a.status, a.session) = (status, session),
+            Ok(Part::Head(status, session, challenge)) => {
+                (a.status, a.session, a.challenge) = (status, session, challenge)
+            }
             // An error may come back without the id of its request.
             Ok(Part::Message(v)) if is_mine(&v) || a.status >= 400 => {
                 a.message = Some(v);

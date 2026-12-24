@@ -137,6 +137,17 @@ pub fn site(body: &str) -> (String, Arc<Mutex<Vec<String>>>) {
 pub fn serve(
     mut answer: impl FnMut(&str) -> (String, String) + Send + 'static,
 ) -> (String, Arc<Mutex<Vec<String>>>) {
+    serve_with(move |r| {
+        let (kind, text) = answer(r);
+        let status = if kind.is_empty() { "404 Not Found" } else { "200 OK" };
+        (format!("{status}\r\ncontent-type: {kind}\r\nmcp-session-id: s1"), text)
+    })
+}
+
+/// The same, with the status and headers up to the answer.
+pub fn serve_with(
+    mut answer: impl FnMut(&str) -> (String, String) + Send + 'static,
+) -> (String, Arc<Mutex<Vec<String>>>) {
     use std::io::{BufRead, BufReader, Read, Write};
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", l.local_addr().unwrap());
@@ -156,11 +167,10 @@ pub fn serve(
             let _ = r.read_exact(&mut body);
             let all = head + &String::from_utf8_lossy(&body);
             log.lock().unwrap().push(all.clone());
-            let (kind, text) = answer(&all);
-            let status = if kind.is_empty() { "404 Not Found" } else { "200 OK" };
+            let (head, text) = answer(&all);
             let _ = write!(
                 s,
-                "HTTP/1.1 {status}\r\ncontent-type: {kind}\r\nmcp-session-id: s1\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{text}",
+                "HTTP/1.1 {head}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{text}",
                 text.len()
             );
         }

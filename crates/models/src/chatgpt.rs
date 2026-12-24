@@ -3,15 +3,12 @@
 //! The first sign-in registers this computer and returns an id that belongs to the user. There is no
 //! shared secret, and we never use the id of another program.
 
-use crate::media::base64;
-use crate::web::escape;
+use crate::oauth::{Callback, challenge, encode, now, once, random};
 use crate::{Cancel, Error, ErrorKind};
-use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpListener;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::io::Read;
+use std::time::Duration;
 
 pub const API: &str = "https://api.openai.com/v1";
 const ACCOUNTS: &str = "https://auth.openai.com/api/accounts";
@@ -31,20 +28,6 @@ pub struct Account {
     pub refresh: String,
     /// Seconds since 1970.
     pub expires: u64,
-}
-
-fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
-}
-
-fn random<const N: usize>() -> [u8; N] {
-    let mut b = [0; N];
-    SystemRandom::new().fill(&mut b).expect("the system gives random numbers");
-    b
-}
-
-fn base64_url(b: &[u8]) -> String {
-    base64(b).trim_end_matches('=').replace('+', "-").replace('/', "_")
 }
 
 fn unbase64_url(s: &str) -> Option<Vec<u8>> {
@@ -76,28 +59,7 @@ fn new_host() -> String {
     format!("urn:uuid:{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..])
 }
 
-fn unescape(s: &str) -> String {
-    let b = s.replace('+', " ").into_bytes();
-    let mut out = vec![];
-    let mut i = 0;
-    while i < b.len() {
-        let hex = b.get(i + 1..i + 3).and_then(|h| std::str::from_utf8(h).ok());
-        match hex.filter(|_| b[i] == b'%').and_then(|h| u8::from_str_radix(h, 16).ok()) {
-            Some(v) => {
-                out.push(v);
-                i += 3;
-            }
-            None => {
-                out.push(b[i]);
-                i += 1;
-            }
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
 fn form(url: &str, fields: &[(&str, &str)]) -> Result<Value, Error> {
-    let body: Vec<String> = fields.iter().map(|(k, v)| format!("{k}={}", escape(v))).collect();
     let r = crate::http::agent()
         .post(url)
         .header("content-type", "application/x-www-form-urlencoded")
@@ -105,7 +67,7 @@ fn form(url: &str, fields: &[(&str, &str)]) -> Result<Value, Error> {
         .config()
         .timeout_global(Some(Duration::from_secs(30)))
         .build()
-        .send(body.join("&").as_bytes())
+        .send(encode(fields).as_bytes())
         .map_err(|e| Error::new(ErrorKind::Network, format!("ChatGPT could not be reached: {e}")))?;
     let status = r.status().as_u16();
     let mut text = String::new();
@@ -125,9 +87,7 @@ fn form(url: &str, fields: &[(&str, &str)]) -> Result<Value, Error> {
 /// A sign-in that waits for the user in the browser.
 pub struct Pending {
     pub url: String,
-    listener: TcpListener,
-    redirect: String,
-    state: String,
+    back: Callback,
     nonce: String,
     verifier: String,
     host: String,
@@ -135,24 +95,20 @@ pub struct Pending {
 }
 
 pub fn start(old: &Account) -> Result<Pending, Error> {
-    let fail = |e: std::io::Error| Error::new(ErrorKind::Network, format!("sign-in could not start: {e}"));
-    let listener = TcpListener::bind("127.0.0.1:0").map_err(fail)?;
-    listener.set_nonblocking(true).map_err(fail)?;
-    let redirect = format!("http://127.0.0.1:{}/auth/callback", listener.local_addr().map_err(fail)?.port());
-    let secret = || base64_url(&random::<32>());
-    let (state, nonce, verifier) = (secret(), secret(), secret());
+    let back = Callback::new("/auth/callback")?;
+    let (nonce, verifier) = (once(), once());
     let host = if old.host.is_empty() { new_host() } else { old.host.clone() };
-    let challenge = base64_url(ring::digest::digest(&ring::digest::SHA256, verifier.as_bytes()).as_ref());
+    let challenge = challenge(&verifier);
     let scope = format!("openid profile email offline_access resource.invoke {USE_PLAN}");
     let client = if old.client.is_empty() { NEW_CLIENT } else { &old.client };
     let mut q = vec![
         ("client_id", client),
         ("ext_agent_host_id", &host),
         ("response_type", "code"),
-        ("redirect_uri", &redirect),
+        ("redirect_uri", &back.redirect),
         ("scope", &scope),
         ("resource", API),
-        ("state", &state),
+        ("state", &back.state),
         ("nonce", &nonce),
         ("code_challenge_method", "S256"),
         ("code_challenge", &challenge),
@@ -160,59 +116,14 @@ pub fn start(old: &Account) -> Result<Pending, Error> {
     if old.client.is_empty() {
         q.push(("agent_name_hint", "Touchdown"));
     }
-    let q: Vec<String> = q.iter().map(|(k, v)| format!("{k}={}", escape(v))).collect();
-    let url = format!("{ACCOUNTS}/authorize?{}", q.join("&"));
-    Ok(Pending { url, listener, redirect, state, nonce, verifier, host, client: old.client.clone() })
+    let url = format!("{ACCOUNTS}/authorize?{}", encode(&q));
+    Ok(Pending { url, back, nonce, verifier, host, client: old.client.clone() })
 }
 
-const PAGE: &str = "<!doctype html><meta charset=utf-8><title>Touchdown</title><body style='font:16px system-ui;display:grid;place-items:center;height:90vh'><p>";
-
 impl Pending {
-    /// Waits for the browser to come back. Returns the parts of the address.
-    fn answer(&self, limit: Duration, cancel: &Cancel) -> Result<Vec<(String, String)>, Error> {
-        let end = Instant::now() + limit;
-        while Instant::now() < end {
-            cancel.check()?;
-            let Ok((mut s, _)) = self.listener.accept() else {
-                std::thread::sleep(Duration::from_millis(50));
-                continue;
-            };
-            let _ = s.set_nonblocking(false);
-            let _ = s.set_read_timeout(Some(Duration::from_secs(3)));
-            let mut line = String::new();
-            let _ = BufReader::new((&s).take(16_000)).read_line(&mut line);
-            let path = line.split(' ').nth(1).unwrap_or("");
-            let mut reply = |status: &str, text: &str| {
-                let page = format!("{PAGE}{text}</p>");
-                let _ = write!(
-                    s,
-                    "HTTP/1.1 {status}\r\ncontent-type: text/html\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{page}",
-                    page.len()
-                );
-            };
-            let Some(q) = path.strip_prefix("/auth/callback?") else {
-                reply("404 Not Found", "Nothing here.");
-                continue;
-            };
-            let parts: Vec<(String, String)> = q
-                .split('&')
-                .filter_map(|p| p.split_once('='))
-                .map(|(k, v)| (k.to_string(), unescape(v)))
-                .collect();
-            // Another page on this computer could call this address too; only ours knows the state.
-            if !parts.iter().any(|(k, v)| k == "state" && *v == self.state) {
-                reply("400 Bad Request", "This is not the sign-in Touchdown is waiting for.");
-                continue;
-            }
-            reply("200 OK", "You can close this page and go back to Touchdown.");
-            return Ok(parts);
-        }
-        Err(Error::new(ErrorKind::Auth, "The sign-in took too long. Run `touchdown login chatgpt` again."))
-    }
-
     pub fn finish(self, limit: Duration, cancel: &Cancel) -> Result<Account, Error> {
         let auth = |m: &str| Error::new(ErrorKind::Auth, m);
-        let parts = self.answer(limit, cancel)?;
+        let parts = self.back.answer(limit, cancel, "touchdown login chatgpt")?;
         let get = |k: &str| parts.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()).unwrap_or_default();
         if get("code").is_empty() {
             return Err(auth(match get("error").as_str() {
@@ -234,7 +145,7 @@ impl Pending {
                 ("client_id", &client),
                 ("code", &get("code")),
                 ("code_verifier", &self.verifier),
-                ("redirect_uri", &self.redirect),
+                ("redirect_uri", &self.back.redirect),
                 ("resource", API),
             ],
         )?;
@@ -316,6 +227,8 @@ impl Account {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::oauth::base64_url;
+    use std::io::Write;
 
     #[test]
     fn only_our_own_sign_in_counts() {
@@ -325,7 +238,7 @@ mod tests {
         );
         assert!(p.url.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A"));
         assert!(p.host.starts_with("urn:uuid:") && p.host.len() == 45);
-        let (at, state) = (p.listener.local_addr().unwrap(), p.state.clone());
+        let (at, state) = (p.back.listener.local_addr().unwrap(), p.back.state.clone());
         let browser = std::thread::spawn(move || {
             let ask = |path: String| {
                 let mut s = std::net::TcpStream::connect(at).unwrap();
@@ -361,7 +274,6 @@ mod tests {
         old["exp"] = 1.into();
         assert!(check_identity(&token(old), "c", "n").is_err());
         assert!(check_identity("junk", "c", "n").is_err());
-        assert_eq!(unescape("a%20b+c%2"), "a b c%2");
         assert_eq!(unbase64_url(&base64_url(b"any \xff bytes?")).unwrap(), b"any \xff bytes?");
     }
 }

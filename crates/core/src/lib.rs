@@ -24,6 +24,7 @@ pub mod safety;
 pub mod sandbox;
 pub mod session;
 pub mod shell;
+pub mod signin;
 pub mod skills;
 mod text;
 pub mod tools;

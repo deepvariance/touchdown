@@ -185,7 +185,7 @@ impl Agent {
         let skills = skills::all(&home, &root, trusted);
         // Helpers need a git project, and do not start helpers of their own.
         let crew = o.from.is_none() && root.join(".git").exists();
-        let (servers, failed) = mcp::start_all(&servers, &root);
+        let (servers, failed) = mcp::start_all(&servers, &root, &home);
         failed.into_iter().for_each(|f| ui.event(Event::Notice(format!("Tool server not started. {f}"))));
 
         let check = match o.check {

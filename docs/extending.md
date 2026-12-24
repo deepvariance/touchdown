@@ -49,11 +49,33 @@ The agent loads a skill when it fits the task. You can also call it by name: `/r
 }
 ```
 
-A server is either a program on your computer or a web address. `${NAME}` is filled in from your environment and `${NAME:-text}` has a fallback, so keys stay out of the file. Sign-in through a browser (OAuth) is not supported yet; use a token. Both the 2026-07-28 version of the protocol and the older 2025-06-18 one work. `touchdown mcp` lists your servers.
+A server is either a program on your computer or a web address. `${NAME}` is filled in from your environment and `${NAME:-text}` has a fallback, so keys stay out of the file. Both the 2026-07-28 version of the protocol and the older 2025-06-18 one work. `touchdown mcp` lists your servers.
 
 Tool servers run outside the sandbox, so add only ones you trust.
 
 A project's own servers, hooks and skills stay off until you accept them, and any later change asks again.
+
+### Sign in with the browser
+
+Some servers at a web address want you to sign in. Touchdown then shows a notice with the command:
+
+```sh
+touchdown mcp login tickets     # opens your browser and waits
+touchdown mcp logout tickets    # ends it
+```
+
+Touchdown never opens the browser by itself. Afterwards it renews the sign-in when needed. Start open sessions again to use the server. A server with an `Authorization` header in its settings uses that instead.
+
+If the server's sign-in does not register programs by itself, create an app there with the redirect address `http://127.0.0.1/callback` (any port) and add its id. `clientSecret` and `scope` can be left out:
+
+```json
+"tickets": {
+  "url": "https://mcp.example.com/mcp",
+  "oauth": { "clientId": "my-app", "clientSecret": "${TICKETS_SECRET}", "scope": "read write" }
+}
+```
+
+A sign-in belongs to the exact `url`. If that changes, sign in again.
 
 ## Hooks
 

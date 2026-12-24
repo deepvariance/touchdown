@@ -7,6 +7,7 @@ pub mod fake;
 mod http;
 pub mod login;
 pub mod media;
+pub mod oauth;
 mod openai;
 mod responses;
 pub mod rpc;

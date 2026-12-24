@@ -7,8 +7,9 @@ use std::path::Path;
 use std::process::Command;
 use touchdown_core::config::{Config, Home, project_root};
 use touchdown_core::connect::{self, Connected, PROVIDERS, key_from_env};
+use touchdown_core::mcp::ServerConfig;
 use touchdown_core::router::{Level, Router};
-use touchdown_core::{account, sandbox};
+use touchdown_core::{account, sandbox, signin};
 use touchdown_models::{Cancel, Provider, Secret, login as sign_in};
 use touchdown_tui::style::{bold, clean, dim, green, red, yellow};
 
@@ -144,6 +145,27 @@ fn browser() -> Result<Secret, String> {
     connect::open_page(&p.url);
     println!("{}", dim("Waiting…"));
     sign_in::wait(&open, &mut p, &Cancel::default()).map_err(|e| e.message)
+}
+
+pub fn mcp_login(home: &Home, s: &ServerConfig) -> Result<(), String> {
+    if !std::io::stdin().is_terminal() {
+        return Err("Signing in to a tool server needs a terminal and a browser on this computer.".into());
+    }
+    signin::login(home, s, &Cancel::default(), |url| {
+        println!("Continue in your browser. If it did not open, use this address:\n  {}", clean(url));
+        println!("{}", dim("Waiting… Ctrl+C stops."));
+        connect::open_page(url);
+    })?;
+    println!("Signed in to {}. Sessions that are already open need a restart to use it.", s.name);
+    Ok(())
+}
+
+pub fn mcp_logout(home: &Home, s: &ServerConfig) -> Res {
+    match signin::logout(home, s)? {
+        true => println!("Signed out of {}.", s.name),
+        false => println!("You were not signed in to {}.", s.name),
+    }
+    ok()
 }
 
 fn with_chatgpt(home: &Home) -> Res {

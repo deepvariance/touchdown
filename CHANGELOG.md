@@ -18,6 +18,14 @@ Safety. Please update: some of these holes are in every earlier version.
 - On Linux, `.env` files in parts of the project are hidden too, not only the one at the top
 - Searching for `=>` or `->` no longer counts as changing a file
 
+Longer work.
+
+- When a provider is down or busy, Touchdown keeps trying for up to five minutes and shows that it waits. After that, say "continue" to go on where it stopped
+- A summary of a long conversation now keeps the hard facts: which files changed and how the last check ended
+- More providers' ways of saying "this is too long" are understood, so a long conversation is shortened instead of ending in an error
+- `touchdown stats` shows time, cost and checks of past requests. The numbers stay in `.brain` on your computer, without the text of your requests
+- Sign in to tool servers in the browser: `touchdown mcp login <name>`
+
 ## 0.3.1 - 2026-12-23
 
 - Flaky tests are found before the model hears of them. A test that fails is run again, and if the whole check then passes, Touchdown names it as flaky and spends nothing on it

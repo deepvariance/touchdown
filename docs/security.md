@@ -9,6 +9,7 @@
 5. **Your yes for what a project brings.** Its tool servers, hooks, skills, and the instructions in `AGENTS.md` and `CLAUDE.md` count only after you accept them, and you are asked again when they change.
 6. **Your yes for notes** that are saved after the agent has read web pages or used tool servers, because a note counts in every later session.
 7. **Your own rules**, which can block more commands and protect files, but never allow what the fixed rules forbid.
+8. **Browser sign-ins for tool servers** are kept in `~/.config/touchdown/mcp-tokens.json`, which only you can read. A token is sent only to the exact address it was made for, and hidden from the model. A server on the internet cannot send the sign-in to an address inside your network.
 
 ## What does not
 

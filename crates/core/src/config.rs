@@ -53,6 +53,24 @@ impl Home {
         run().map_err(|e| format!("could not save {name}: {e}"))
     }
 
+    /// Held while something is renewed; other Touchdown windows wait here.
+    pub(crate) fn lock(&self, name: &str) -> Result<fs::File> {
+        self.create()?;
+        let f = fs::File::create(self.path(name)).map_err(|e| format!("could not open {name}: {e}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            // Ends by itself when the file closes, also after a crash.
+            while unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } != 0 {
+                let e = std::io::Error::last_os_error();
+                if e.kind() != std::io::ErrorKind::Interrupted {
+                    return Err(format!("could not lock {name}: {e}"));
+                }
+            }
+        }
+        Ok(f)
+    }
+
     fn keys(&self) -> BTreeMap<String, String> {
         fs::read_to_string(self.path("keys.toml"))
             .ok()
