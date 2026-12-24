@@ -464,14 +464,33 @@ fn git(args: &[&str]) -> Verdict {
         "branch" | "tag" if has("-D") || has("-d") || has("--delete") => {
             check("this deletes a branch or tag")
         }
+        // These write to `.git/config`, which stays closed inside the sandbox.
         "remote" if !rest.is_empty() && !has("-v") && !has("show") && !has("get-url") => {
-            check("this changes where code is sent")
+            ask("this changes where code is sent")
         }
-        "config" if !rest.iter().any(|a| a.starts_with("--get") || *a == "--list" || *a == "-l") => {
+        "branch"
+            if ["-m", "-M", "--move", "-u", "--unset-upstream", "--edit-description"]
+                .iter()
+                .any(|f| has(f))
+                || rest.iter().any(|a| a.starts_with("--set-upstream-to")) =>
+        {
             ask("this changes git settings")
         }
+        "config" if !reads_setting(&rest) => ask("this changes git settings"),
         _ => Verdict::Allow,
     }
+}
+
+/// Whether `git config` with these words only shows something.
+fn reads_setting(rest: &[&str]) -> bool {
+    if rest.iter().any(|a| a.starts_with("--get") || *a == "--list" || *a == "-l") {
+        return true;
+    }
+    let place = |a: &&str| matches!(*a, "--global" | "--local" | "--system" | "--worktree");
+    let words: Vec<&str> = rest.iter().copied().filter(|a| !place(a)).collect();
+    // `git config user.name`, and the newer `git config get user.name`.
+    matches!(words[..], ["list"] | ["get", _])
+        || matches!(words[..], [k] if k.contains('.') && !k.starts_with('-'))
 }
 
 /// Commands that likely change project files, so the check should run again.
@@ -660,6 +679,36 @@ mod tests {
             "rm $(git ls-files '*.orig')",
         ] {
             assert_eq!(v(c), "allow", "{c}");
+        }
+    }
+
+    #[test]
+    fn git_settings_are_read_freely_and_written_with_a_yes() {
+        for c in [
+            "git config user.name",
+            "git config --global user.email",
+            "git config get core.editor",
+            "git config list",
+            "git config --get-all x.y",
+            "git remote -v",
+            "git branch -a",
+            "git branch new",
+        ] {
+            assert_eq!(v(c), "allow", "{c}");
+        }
+        for c in [
+            "git config user.name Robin",
+            "git config set a.b c",
+            "git config --unset a.b",
+            "git config -e",
+            "git config --edit",
+            "git remote add up ../o.git",
+            "git remote set-url origin x",
+            "git branch -m a b",
+            "git branch -u origin/main",
+            "git branch --set-upstream-to=origin/main",
+        ] {
+            assert_eq!(v(c), "ask", "{c}");
         }
     }
 

@@ -6,7 +6,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 Safety. Please update: some of these holes are in every earlier version.
 
-- A script could delete the project's git history from inside the sandbox. `.git` is now read-only, except for commands that run nothing but git
+- A script could delete the project's git history from inside the sandbox. `.git` is now read-only, except for commands that run nothing but git. Its settings and hooks stay read-only even for those; Touchdown asks you when one has to change
 - A script could reach Docker from inside the sandbox, and through it the whole computer. That door is closed, on Linux also the one to your desktop session
 - Without a sandbox, the project's check ran without a question and with your secret environment variables. You are now asked once for each project, and no ordinary command gets those variables
 - "Don't ask again" covered every command that starts with the same two words. It now covers exactly the one you saw
@@ -51,7 +51,7 @@ More to trust.
 - Finding functions and classes misses far fewer, in more languages, and knows about an edit at once. Notes carry a date
 - The check is found by itself for .NET, Ruby, PHP, Deno and CMake too
 - Skills with `disable-model-invocation: true` run only when you call them
-- A program that a command left running in the background is always stopped
+- A program that a command left running in the background is stopped
 - Agents that work side by side could start from an old version of a file that was edited in the same second as the last git command. Fixed
 - Projects that measure coverage with a recent `nyc` can run their tests in the sandbox
 - [Five promises](docs/promises.md), each with a test, and a [guide for Windows with WSL](docs/windows.md)

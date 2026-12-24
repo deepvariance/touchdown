@@ -1252,3 +1252,73 @@ fn passing_tests_are_no_circle() {
     b.agent().turn("look").unwrap();
     assert!(!said(&b, "No progress for a while"));
 }
+
+#[test]
+fn git_says_what_it_could_not_note() {
+    if !touchdown_core::sandbox::available() {
+        return;
+    }
+    let commands = [
+        "git checkout -b mine origin/side",
+        "echo 1 >> calc.py && git add -A && git commit -m two",
+        "git remote add up ../o.git",
+    ];
+    let mut script: Vec<_> = commands.iter().map(|c| Reply::call("shell", json!({"command": c}))).collect();
+    script.push(Reply::text("ok"));
+    let b = Bed::script(&calc(), script);
+    git(&b.project, &["add", "-A"]);
+    git(&b.project, &["commit", "-qm", "start"]);
+    git(&b.project, &["branch", "side"]);
+    git(&b.project, &["clone", "-q", "--bare", ".", "../o.git"]);
+    git(&b.project, &["remote", "add", "origin", "../o.git"]);
+    git(&b.project, &["fetch", "-q", "origin"]);
+    b.ui.answers.lock().unwrap().push(Answer::Yes);
+    b.agent().turn("go").unwrap();
+    let r = b.tool_results();
+    assert!(r[0].contains("Git's settings are read-only here"), "{}", r[0]);
+    assert_eq!(git(&b.project, &["branch", "--show-current"]).trim(), "mine");
+    assert!(r[1].contains("may have run already"), "{}", r[1]);
+    // With the user's yes it runs outside the sandbox and works.
+    assert!(b.read(".git/config").contains("[remote \"up\"]"), "{}", r[2]);
+}
+
+/// Folders for temporary files are always open, so this needs a place that is not one.
+#[test]
+fn commits_work_in_a_worktree_of_a_bare_repository() {
+    if !touchdown_core::sandbox::available() {
+        return;
+    }
+    let dir =
+        std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("bare-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("src")).unwrap();
+    let src = dir.join("src");
+    fs::write(src.join("a.txt"), "x\n").unwrap();
+    git(&src, &["init", "-q"]);
+    git(&src, &["add", "-A"]);
+    git(&src, &["commit", "-qm", "one"]);
+    git(&dir, &["clone", "-q", "--bare", "src", "store"]);
+    let store = dir.join("store");
+    git(&store, &["config", "user.name", "t"]);
+    git(&store, &["config", "user.email", "t@localhost"]);
+    git(&store, &["worktree", "add", "-q", "../work", "-b", "work"]);
+    let script = [
+        "git commit --allow-empty -m two",
+        "python3 -c \"open('../store/HEAD', 'w').write('x')\"; true",
+        "git commit --allow-empty -m three",
+    ];
+    let mut script: Vec<_> = script.iter().map(|c| Reply::call("shell", json!({"command": c}))).collect();
+    script.push(Reply::text("ok"));
+    let b = Bed::script(&[], script);
+    let mut a = Agent::new(
+        b.router.clone(),
+        b.ui.clone(),
+        Cancel::default(),
+        touchdown_core::Options::new(dir.join("work")),
+    )
+    .unwrap();
+    a.turn("go").unwrap();
+    let log = git(&dir.join("work"), &["log", "--format=%s"]);
+    assert_eq!(log.lines().collect::<Vec<_>>(), ["three", "two", "one"], "{:?}", b.tool_results());
+    fs::remove_dir_all(&dir).unwrap();
+}

@@ -107,18 +107,32 @@ impl Limits {
         // In a linked git worktree the real git folder lives elsewhere.
         let link = std::fs::read_to_string(root.join(".git")).unwrap_or_default();
         let real = link.strip_prefix("gitdir:").map(|p| root.join(p.trim()));
-        if let Some(git) =
-            real.iter().flat_map(|p| p.ancestors()).find(|a| a.file_name().is_some_and(|n| n == ".git"))
-        {
+        let near = |p: &PathBuf| {
+            p.ancestors().find(|a| a.file_name().is_some_and(|n| n == ".git")).map(Path::to_path_buf)
+        };
+        if let Some(git) = real.and_then(|p| near(&p).or_else(|| bare(&p, &own))) {
             if may {
-                write.push(git.to_path_buf());
                 protect.extend(STARTS.iter().map(|p| git.join(p)));
+                write.push(git);
             } else {
-                protect.push(git.to_path_buf());
+                protect.push(git);
             }
         }
         Limits { write, protect, hide: vec![root.join(".brain/sessions")], read_only_these: None, network }
     }
+}
+
+/// The git folder behind a worktree of a bare repository, which can have any name. It counts only if it
+/// is a git folder and names this very worktree in return.
+fn bare(link: &Path, own: &Path) -> Option<PathBuf> {
+    let line = |f: &str| std::fs::read_to_string(link.join(f)).ok().map(|s| link.join(s.trim_end()));
+    let back = line("gitdir")?.canonicalize().ok()?;
+    let git = line("commondir")?.canonicalize().ok()?;
+    let is_git = git.join("HEAD").is_file() && git.join("objects").is_dir() && git.join("refs").is_dir();
+    (is_git
+        && back == own.canonicalize().ok()?
+        && link.canonicalize().ok()?.starts_with(git.join("worktrees")))
+    .then_some(git)
 }
 
 fn real(p: &Path) -> PathBuf {

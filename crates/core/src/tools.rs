@@ -1223,8 +1223,10 @@ impl Tools {
                 "stopped".into()
             }
         };
-        if how.boxed && !how.git && o.code != Some(0) && git_locked(&text) {
-            text += "\n(The project's .git folder is read-only for this call, because it runs more than git. Run the git commands in a call of their own.)";
+        if how.boxed && how.git && settings_locked(&text) {
+            text += "\n(Git's settings are read-only here, so what git wanted to note there, such as the upstream of a branch, is not saved. The rest may have worked: look with git status. If the setting matters, set it with a `git config` command of its own; the user is then asked.)";
+        } else if how.boxed && !how.git && o.code != Some(0) && git_locked(&text) {
+            text += "\n(The project's .git folder is read-only for this call, because it runs more than git. Run the git commands in a call of their own. What stood before them in this line may have run already, so do not repeat it.)";
         } else if how.boxed && !how.network && o.code != Some(0) && no_internet(&text) {
             text += "\n(This ran without internet. If it needs the internet, run it again with network set to true.)";
         }
@@ -1868,6 +1870,13 @@ fn git_locked(text: &str) -> bool {
         && ["Operation not permitted", "Read-only file system", "Permission denied"]
             .iter()
             .any(|s| text.contains(s))
+}
+
+/// Git wanted to write to its settings, which stay closed because they can start programs.
+fn settings_locked(text: &str) -> bool {
+    ["could not write config file", "could not lock config file", "update of config-file failed"]
+        .iter()
+        .any(|s| text.contains(s))
 }
 
 fn no_internet(text: &str) -> bool {
