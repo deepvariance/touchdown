@@ -543,6 +543,8 @@ def run_one(task, n, o, port, prices):
         if o.keep_logs:
             logs = pathlib.Path(o.keep_logs)
             logs.mkdir(parents=True, exist_ok=True)
+            for i, talk_file in enumerate(sorted(work.glob(".brain/sessions/*.jsonl"))):
+                shutil.copy(talk_file, logs / f"{o.label}-{run}.{i}.jsonl")
             (logs / f"{o.label}-{run}.txt").write_text(f"exit {code}\n--- stdout\n{out}\n--- stderr\n{err}\n--- tests\n{text[-20000:]}")
         setup = run in compare.refused or (code != 0 and b["calls"] == 0 and not o.fake)
         row = dict(label=o.label, agent=o.agent, model=o.model, task=task.name, run=n, language=task.info["language"], held_out=task.info["held_out"],
