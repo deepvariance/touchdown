@@ -414,6 +414,34 @@ fn long_conversations_are_shortened() {
 }
 
 #[test]
+fn a_summary_carries_facts_and_the_log_adds_up() {
+    let long =
+        r#"{"error":{"message":"Your input exceeds the context window","code":"context_length_exceeded"}}"#;
+    let b = Bed::script(
+        &calc(),
+        vec![
+            Reply::call("edit_file", json!({"path": "calc.py", "old": "nothing like this", "new": "x"})),
+            Reply::call("edit_file", json!({"path": "calc.py", "old": "a - b", "new": "a * b + 1"})),
+            Reply::text("Fixed."),
+            Reply::Raw(400, long.into()),
+            Reply::text("SUMMARY"),
+            Reply::call("edit_file", json!({"path": "calc.py", "old": "a * b + 1", "new": "a + b"})),
+            Reply::text("Now it adds."),
+        ],
+    );
+    let mut a = b.agent();
+    assert_eq!(a.turn("fix add").unwrap(), Outcome::Passed);
+    let Message::User { text, .. } = &a.history()[0] else { panic!() };
+    assert!(text.contains("Files changed: calc.py\n") && text.contains("failed, with test"), "{text}");
+    let log = touchdown_core::log::read(&b.project.join(".brain"));
+    assert_eq!(log.len(), 1);
+    let e = &log[0];
+    assert_eq!((e.outcome.as_str(), e.edits, e.failed_edits, e.checks, e.calls), ("passed", 3, 1, 2, 5));
+    assert!(e.cost > 0.0 && e.check_seconds > 0.0 && e.seconds >= e.check_seconds, "{e:?}");
+    assert!(!fs::read_to_string(b.project.join(".brain/turns.jsonl")).unwrap().contains("fix add"));
+}
+
+#[test]
 fn spending_limit_stops_the_session() {
     let b = Bed::new(&[("a.txt", "x")], |_| Reply::call("read_file", json!({"path": "a.txt"})));
     b.router.config.write().unwrap().spend_limit_usd = 0.003;

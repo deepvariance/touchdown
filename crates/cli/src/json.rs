@@ -95,13 +95,7 @@ pub fn result(
     since: Instant,
     files: &[String],
 ) {
-    let outcome = match r {
-        Ok(Outcome::Passed) => "passed",
-        Ok(Outcome::Finished) => "finished",
-        Ok(Outcome::Failing) => "failing",
-        Ok(Outcome::Stopped) => "stopped",
-        Err(_) => "error",
-    };
+    let outcome = r.as_ref().map_or("error", |o| o.name());
     let cost = s.price_known.then(|| (s.spent * 1e6).round() / 1e6);
     line(&json!({
         "type": "result", "outcome": outcome, "text": answer, "error": r.as_ref().err(),

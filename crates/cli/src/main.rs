@@ -61,6 +61,7 @@ Extend
 More
   touchdown brain [forget]       what is remembered about this project
   touchdown check \"npm test\"     set the command that proves this project works
+  touchdown stats                where the time and money in this project went
   touchdown config               show settings and where they are
   touchdown doctor               check that everything is ready
   touchdown bench <tasks>        measure solved tasks, time and cost
@@ -154,6 +155,7 @@ fn start(raw: Vec<String>) -> Res {
             | "untrust"
             | "brain"
             | "check"
+            | "stats"
             | "config"
             | "doctor"
             | "bench"
@@ -330,6 +332,17 @@ fn start(raw: Vec<String>) -> Res {
             } else {
                 std::fs::write(&path, a.words.join(" ")).map_err(|e| e.to_string())?;
                 println!("After every change, Touchdown will run: {}", a.words.join(" "));
+            }
+            ok()
+        }
+        "stats" => {
+            let b = Brain::open(&config::project_root(&dir)?, &home.0).map_err(|e| e.to_string())?;
+            let all = touchdown_core::log::read(b.dir());
+            if all.is_empty() {
+                println!("Nothing yet. After your next request, this shows where its time and money went.");
+            } else {
+                print!("{}", touchdown_core::log::table(&all));
+                println!("{}", dim("Kept only on this computer, in .brain/turns.jsonl."));
             }
             ok()
         }

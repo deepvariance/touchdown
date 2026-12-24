@@ -69,9 +69,10 @@ impl Message {
     pub fn tokens(&self) -> usize {
         let chars = match self {
             Message::User { text, images } => text.len() + images.len() * 4000,
-            Message::Assistant { text, reasoning, calls, .. } => {
+            Message::Assistant { text, reasoning, calls, thinking } => {
                 text.len()
                     + reasoning.len()
+                    + thinking.iter().map(|t| t.to_string().len()).sum::<usize>()
                     + calls.iter().map(|c| c.arguments.len() + c.name.len() + 20).sum::<usize>()
             }
             Message::Tool { text, .. } => text.len(),
@@ -87,12 +88,16 @@ pub struct ToolSpec {
     pub schema: Value,
 }
 
+#[derive(Clone, Copy, Default)]
 pub struct Request<'a> {
     pub model: &'a str,
     pub system: &'a str,
     pub messages: &'a [Message],
     pub tools: &'a [ToolSpec],
     pub max_tokens: u32,
+    /// How many seconds a busy server or a lost connection may cost before the request fails.
+    /// 0 means the usual half minute.
+    pub patience: u64,
 }
 
 #[derive(Clone, Debug, PartialEq)]

@@ -7,7 +7,14 @@ fn ask(p: &Provider, messages: &[Message]) -> (Result<Reply, Error>, Vec<Delta>)
     let mut seen = vec![];
     let tools =
         [ToolSpec { name: "read_file".into(), description: "d".into(), schema: json!({"type": "object"}) }];
-    let req = Request { model: "t/fast", system: "sys", messages, tools: &tools, max_tokens: 100 };
+    let req = Request {
+        model: "t/fast",
+        system: "sys",
+        messages,
+        tools: &tools,
+        max_tokens: 100,
+        ..Default::default()
+    };
     (p.complete(&req, &Cancel::default(), &mut |d| seen.push(d)), seen)
 }
 
@@ -78,6 +85,67 @@ fn retries_busy_and_dropped_but_not_bad_requests() {
 }
 
 #[test]
+fn waits_out_an_outage_only_as_long_as_asked() {
+    let busy = |s: u64| {
+        Answer::Raw(
+            503,
+            json!({"error": {"type": "model_busy", "message": "busy", "retry_after_s": s}}).to_string(),
+        )
+    };
+    let run = |answers: Vec<Answer>, patience: u64| {
+        let f = Fake::new(answers);
+        let req = Request { model: "m", max_tokens: 1, patience, ..Default::default() };
+        (
+            f.provider().complete(&req, &Cancel::default(), &mut |_| {}).map(|r| r.text().to_string()),
+            f.chats().len(),
+        )
+    };
+    // More failures in a row than the usual half minute would allow.
+    let (r, n) = run((0..8).map(|_| busy(0)).chain([Answer::text("back")]).collect(), 300);
+    assert_eq!((r.unwrap().as_str(), n), ("back", 9));
+    let (r, n) = run(vec![busy(200)], 100);
+    assert!(r.is_err() && n == 1, "longer than allowed, so it says so at once");
+}
+
+#[test]
+fn knows_a_conversation_that_is_too_long() {
+    for (status, body) in [
+        (
+            400,
+            r#"{"error":{"message":"Your input exceeds the context window of this model. Please adjust your input and try again.","type":"invalid_request_error","code":"context_length_exceeded"}}"#,
+        ),
+        (
+            400,
+            r#"{"error":{"code":400,"message":"The input token count (1200000) exceeds the maximum number of tokens allowed (1048576).","status":"INVALID_ARGUMENT"}}"#,
+        ),
+        (
+            400,
+            r#"{"error":{"message":"the request exceeds the available context size","type":"exceed_context_size_error"}}"#,
+        ),
+        (
+            400,
+            r#"{"error":{"message":"prompt is too long: 210000 tokens > 200000 maximum","type":"invalid_request_error"}}"#,
+        ),
+        (413, r#"{"error":{"message":"Request exceeds the maximum size","type":"request_too_large"}}"#),
+        (
+            400,
+            r#"{"error":{"message":"This model's maximum prompt length is 131072 but the request contains 140000 tokens."}}"#,
+        ),
+    ] {
+        assert_eq!(Error::from_response(status, body).kind, ErrorKind::TooLong, "{body}");
+    }
+    for (status, body) in [
+        (
+            429,
+            r#"{"error":{"message":"Request too large for model: tokens per minute. Reduce the length of the messages.","code":"rate_limit_exceeded"}}"#,
+        ),
+        (400, r#"{"error":{"message":"max_tokens is too large","code":"invalid_value"}}"#),
+    ] {
+        assert_ne!(Error::from_response(status, body).kind, ErrorKind::TooLong, "{body}");
+    }
+}
+
+#[test]
 fn server_texts_are_replaced_with_advice() {
     let body = r#"{"error":{"type":"model_unavailable","message":"node gpu-17 failed","retry_after_s":300}}"#;
     let f = Fake::new(vec![Answer::Raw(503, body.into())]);
@@ -102,7 +170,8 @@ fn stop_returns_quickly() {
         c2.stop()
     });
     let t = std::time::Instant::now();
-    let req = Request { model: "m", system: "", messages: &[], tools: &[], max_tokens: 1 };
+    let req =
+        Request { model: "m", system: "", messages: &[], tools: &[], max_tokens: 1, ..Default::default() };
     let e = f.provider().complete(&req, &c, &mut |_| {}).unwrap_err();
     assert_eq!(e.kind, ErrorKind::Cancelled);
     assert!(t.elapsed().as_millis() < 1000);
@@ -161,7 +230,14 @@ fn chatgpt_plan_format() {
     }];
     let mut messages = vec![Message::user("hi")];
     let ask = |m: &[Message]| {
-        let r = Request { model: "gpt", system: "rules", messages: m, tools: &tools, max_tokens: 100 };
+        let r = Request {
+            model: "gpt",
+            system: "rules",
+            messages: m,
+            tools: &tools,
+            max_tokens: 100,
+            ..Default::default()
+        };
         p.complete(&r, &Cancel::default(), &mut |_| {}).unwrap()
     };
     let one = ask(&messages);

@@ -85,15 +85,22 @@ impl Provider {
         cancel: &Cancel,
         on: &mut dyn FnMut(Delta),
     ) -> Result<Reply, Error> {
-        let mut attempt = 0;
+        let (mut attempt, mut waited) = (0, 0);
+        let patience = if req.patience == 0 { 30 } else { req.patience };
         loop {
             let err = match self.once(req, cancel, on) {
                 Ok(reply) => return Ok(reply),
                 Err(e) => e,
             };
             attempt += 1;
-            let wait = err.retry_after.unwrap_or(1 << attempt.min(5));
-            if !err.can_retry() || attempt >= 5 || wait > 60 {
+            let wait = err.retry_after.unwrap_or_else(|| {
+                // Programs that all failed at the same moment should not all come back at the same moment.
+                use std::hash::{BuildHasher, Hasher, RandomState};
+                let spread = RandomState::new().build_hasher().finish() % 4;
+                (1 << attempt.min(5)) + if attempt > 3 { spread } else { 0 }
+            });
+            waited += wait;
+            if !err.can_retry() || attempt >= 15 || waited > patience {
                 return Err(err);
             }
             on(Delta::Retry { reason: err.message.clone(), wait_s: wait });

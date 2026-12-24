@@ -18,11 +18,14 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
 use touchdown_brain::Brain;
 use touchdown_models::media::{base64, sniff};
 use touchdown_models::{Cancel, Delta, ErrorKind, Image, Message, Reply, Request, ToolSpec, Usage};
 
 const MAX_STEPS: usize = 250;
+/// Seconds that an outage may last before the work stops.
+const PATIENCE: u64 = 300;
 
 pub struct Options {
     pub dir: PathBuf,
@@ -86,6 +89,17 @@ pub enum Outcome {
     Stopped,
 }
 
+impl Outcome {
+    pub fn name(self) -> &'static str {
+        match self {
+            Outcome::Passed => "passed",
+            Outcome::Finished => "finished",
+            Outcome::Failing => "failing",
+            Outcome::Stopped => "stopped",
+        }
+    }
+}
+
 pub struct Agent {
     pub tools: Arc<Tools>,
     pub choice: String,
@@ -111,6 +125,8 @@ pub struct Agent {
     greeted: bool,
     /// Skills that the model knows about.
     told: Vec<String>,
+    /// Time spent waiting for the model and for tools in this turn, and the model's answers.
+    waited: (Duration, Duration, u32),
     /// The files at the start of this turn, as an id of the undo store.
     before: Arc<Mutex<Option<String>>>,
 }
@@ -268,6 +284,7 @@ impl Agent {
             attached: Default::default(),
             greeted: false,
             told,
+            waited: Default::default(),
             before: Default::default(),
         })
     }
@@ -307,6 +324,8 @@ impl Agent {
         *self.tools.hooks.session.lock().unwrap() = self.session.id.clone();
         self.history.clear();
         self.tools.outside.store(false, Ordering::Relaxed);
+        self.tools.touched.lock().unwrap().clear();
+        *self.tools.last_check.lock().unwrap() = None;
         self.asked.clear();
         self.context_used = 0;
         Ok(())
@@ -402,6 +421,9 @@ impl Agent {
     /// Works on one request until it is done. The caller resets `cancel` first: it may be shared.
     pub fn turn(&mut self, input: &str) -> Result<Outcome> {
         self.level = Level::Balanced;
+        self.waited = Default::default();
+        *self.tools.tally.lock().unwrap() = Default::default();
+        let (began, usage, spent) = (Instant::now(), self.usage, self.tools.router.spent());
         self.tools.refused.store(0, Ordering::Relaxed);
         *self.tools.request.lock().unwrap() = self.tools.lead.clone().unwrap_or(input.into());
         *self.tools.choice.lock().unwrap() = self.choice.clone();
@@ -466,19 +488,55 @@ impl Agent {
         let before = self.before.lock().unwrap().take();
         if let (Some(u), Some(b)) = (&self.undo, before) {
             match u.finish(&b, &id, &one_line(input, 60)) {
-                Ok(files) => self.changed = files,
+                Ok(files) => {
+                    self.tools.touched.lock().unwrap().extend(files.iter().cloned());
+                    self.changed = files
+                }
                 Err(e) => self.notice(format!("This turn cannot be undone: {}", one_line(&e, 200))),
             }
         }
         self.ui().event(Event::Status(self.status()));
-        match result {
+        let result = match result {
             Err(e) if e.kind == ErrorKind::Cancelled => {
                 close_open_calls(&mut self.history);
                 Ok(Outcome::Stopped)
             }
+            Err(e) if e.can_retry() => Err(format!(
+                "{}. The conversation is saved. Say \"continue\" to go on where it stopped.",
+                e.message.trim_end_matches('.')
+            )),
             Err(e) => Err(e.message),
             Ok(o) => Ok(o),
+        };
+        self.log(&result, began.elapsed(), usage, spent);
+        result
+    }
+
+    /// Notes where the time and money of this turn went.
+    fn log(&self, result: &Result<Outcome>, took: Duration, before: Usage, spent: f64) {
+        // Without a saved session this is a helper or a measurement, or the user wants no traces.
+        if self.session.id.is_empty() {
+            return;
         }
+        let t = *self.tools.tally.lock().unwrap();
+        let e = crate::log::Entry {
+            time: crate::session::now(),
+            model: self.status().model,
+            outcome: result.as_ref().map_or("error", |o| o.name()).into(),
+            seconds: took.as_secs_f64(),
+            model_seconds: self.waited.0.as_secs_f64(),
+            tool_seconds: self.waited.1.as_secs_f64(),
+            check_seconds: t.check_time.as_secs_f64(),
+            calls: self.waited.2,
+            input: self.usage.input - before.input,
+            cached: self.usage.cached - before.cached,
+            output: self.usage.output - before.output,
+            cost: self.tools.router.spent() - spent,
+            edits: t.edits,
+            failed_edits: t.failed_edits,
+            checks: t.checks,
+        };
+        crate::log::add(self.tools.brain.lock().unwrap().dir(), &e);
     }
 
     /// What is known about a failure besides its output.
@@ -513,7 +571,11 @@ impl Agent {
             self.guard_spending().map_err(invalid)?;
             let target = self.target().map_err(invalid)?;
             self.shorten_if_needed(&target)?;
-            let reply = self.ask(&target)?;
+            let began = Instant::now();
+            let reply = self.ask(&target);
+            self.waited.0 += began.elapsed();
+            let reply = reply?;
+            self.waited.2 += 1;
             self.steps += 1;
             let calls = reply.calls().to_vec();
             self.push(reply.message.clone());
@@ -589,7 +651,9 @@ impl Agent {
             }
 
             let ui = self.tools.ui.clone();
+            let began = Instant::now();
             let results = self.tools.run_all(&calls, &mut || wait_for_save(&*ui));
+            self.waited.1 += began.elapsed();
             let sees = target.info.sees_images;
             let mut images = vec![];
             let mut stuck = 0;
@@ -675,7 +739,7 @@ impl Agent {
         }
     }
 
-    fn request(&self, t: &Target) -> Result<Reply, touchdown_models::Error> {
+    fn request(&self, t: &Target, patience: u64) -> Result<Reply, touchdown_models::Error> {
         let room = (t.context() / 4).clamp(2000, 16_000) as u32;
         let req = Request {
             model: &t.info.id,
@@ -683,6 +747,7 @@ impl Agent {
             messages: &self.history,
             tools: &self.tools.specs,
             max_tokens: room,
+            patience,
         };
         let ui = &self.tools.ui;
         let mut thinking = false;
@@ -713,24 +778,22 @@ impl Agent {
     }
 
     fn ask(&mut self, t: &Target) -> Result<Reply, touchdown_models::Error> {
-        let reply = match self.request(t) {
+        // A busy model should not stop the work when Auto can pick another.
+        let other = if self.level == Level::Best { Level::Balanced } else { Level::Best };
+        let next = match self.choice == "auto" {
+            true => self.tools.router.target("auto", other).ok().filter(|n| n.info.id != t.info.id),
+            false => None,
+        };
+        let reply = match self.request(t, if next.is_some() { 30 } else { PATIENCE }) {
             Err(e) if e.kind == ErrorKind::TooLong => {
                 self.make_room(t, Why::Refused)?;
-                self.request(t)?
+                self.request(t, PATIENCE)?
             }
-            // A busy model should not stop the work when Auto can pick another.
-            Err(e) if e.can_retry() && self.choice == "auto" => {
-                let other = if self.level == Level::Best { Level::Balanced } else { Level::Best };
-                let next = self
-                    .tools
-                    .router
-                    .target("auto", other)
-                    .ok()
-                    .filter(|n| n.info.id != t.info.id)
-                    .ok_or(e)?;
+            Err(e) if e.can_retry() && next.is_some() => {
+                let next = next.ok_or(e)?;
                 self.notice(format!("{} is not answering. Using {}.", short(&t.name()), short(&next.name())));
                 self.level = other;
-                self.request(&next)?
+                self.request(&next, PATIENCE)?
             }
             r => r?,
         };
@@ -810,20 +873,46 @@ impl Agent {
             ));
         }
         self.usage += reply.usage;
+        self.cost += t.info.cost(&reply.usage);
         let tail = self.history.split_off(start);
         let end = match tail.is_empty() {
             true => "Continue from where the summary ends.",
             false => "The messages after this one are the newest, word for word. Continue from there.",
         };
         self.history = vec![Message::user(format!(
-            "(Summary of the conversation so far.)\n{}\n\n(What the user asked, word for word, oldest first.)\n{}\n{end}",
+            "(Summary of the conversation so far.)\n{}\n\n{}(What the user asked, word for word, oldest first.)\n{}\n{end}",
             reply.text().trim(),
+            self.facts(),
             self.requests(6_000),
         ))];
         self.history.extend(tail);
         self.context_used = self.size() as u64;
         self.session.reset(&self.history);
         Ok(())
+    }
+
+    /// What the program itself knows. A summary by a model can get these wrong.
+    fn facts(&self) -> String {
+        let files: Vec<String> = self.tools.touched.lock().unwrap().iter().cloned().collect();
+        let mut s = String::new();
+        if !files.is_empty() {
+            let more = files.len().saturating_sub(60);
+            s += &format!("Files changed: {}", files[..files.len() - more].join(", "));
+            s += &if more > 0 { format!(" and {more} more\n") } else { "\n".into() };
+        }
+        if let Some(c) = &*self.tools.last_check.lock().unwrap() {
+            s += "Last run of the check: ";
+            s += &match (c.ok, c.failed.is_empty()) {
+                (true, _) => "passed".to_string(),
+                (_, true) => "failed".into(),
+                _ => format!("failed, with {}", some(&c.failed)),
+            };
+            if self.tools.unchecked.load(Ordering::Relaxed) {
+                s += ". Files changed after it, so it says nothing about them";
+            }
+            s += "\n";
+        }
+        if s.is_empty() { s } else { format!("(Facts noted by Touchdown, not by the model.)\n{s}\n") }
     }
 
     /// The user's requests, newest first in line for the space, the current one nearly whole.
@@ -848,6 +937,7 @@ impl Agent {
             messages,
             tools: &self.tools.specs,
             max_tokens: 8000,
+            patience: PATIENCE,
         };
         self.tools.router.complete(t, &req, &self.tools.cancel, &mut |_| {})
     }
@@ -875,6 +965,7 @@ pub fn side_question(
         messages: &messages,
         tools: &tools.specs,
         max_tokens: 4000,
+        ..Default::default()
     };
     let r = tools.router.complete(&target, &req, cancel, &mut |_| {}).map_err(|e| e.message)?;
     match r.text().trim() {

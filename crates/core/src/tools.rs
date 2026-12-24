@@ -17,13 +17,13 @@ use crate::ui::{Answer, Change, Event, Question, Ui};
 use crate::{Result, fetch, mcp, parallel, plugins, prompt, shell};
 use regex::RegexBuilder;
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use touchdown_brain::Brain;
 use touchdown_models::media::{MediaRequest, base64, estimate, frame, sniff};
 use touchdown_models::web::{self, Page};
@@ -51,6 +51,12 @@ pub struct Tools {
     pub specs: Vec<ToolSpec>,
     /// What the user asked for in this turn; the judge sees this and nothing the model read.
     pub request: Mutex<String>,
+    /// Files that tools changed in this conversation.
+    pub touched: Mutex<BTreeSet<String>>,
+    /// The last run of the check in this conversation, and whether files changed since.
+    pub last_check: Mutex<Option<Checked>>,
+    /// Counted for the log.
+    pub tally: Mutex<Tally>,
     /// Set by edits, cleared when the check passes.
     pub unchecked: AtomicBool,
     /// The model ran the check itself and it passed.
@@ -82,6 +88,15 @@ pub struct Tools {
     /// The conversation contains text from web pages or tool servers.
     pub outside: AtomicBool,
     next_id: AtomicU64,
+}
+
+/// What this request did so far.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Tally {
+    pub edits: u32,
+    pub failed_edits: u32,
+    pub checks: u32,
+    pub check_time: Duration,
 }
 
 #[derive(Default)]
@@ -345,6 +360,9 @@ impl Tools {
             undo: s.undo,
             request: Default::default(),
             unchecked: Default::default(),
+            touched: Default::default(),
+            last_check: Default::default(),
+            tally: Default::default(),
             self_checked: Default::default(),
             runs: Mutex::new(runs),
             confirmed: Default::default(),
@@ -421,6 +439,11 @@ impl Tools {
         } else {
             self.hook_before(call, &args).and_then(|_| self.dispatch(id, &call.name, &args))
         };
+        if matches!(call.name.as_str(), "edit_file" | "write_file") {
+            let mut t = self.tally.lock().unwrap();
+            t.edits += 1;
+            t.failed_edits += result.is_err() as u32;
+        }
         let added = self.hook_after(call, &args, &result);
         if !added.is_empty() {
             let text = match &mut result {
@@ -734,6 +757,7 @@ impl Tools {
             messages: &[Message::user(ask)],
             tools: &[],
             max_tokens: 2000,
+            ..Default::default()
         };
         let reply = self.router.complete(&t, &req, &self.cancel, &mut |_| {}).ok()?;
         let text = reply.text();
@@ -869,6 +893,7 @@ impl Tools {
         }
         fs::write(full, text).map_err(|e| format!("{}: {e}", full.display()))?;
         self.seen.lock().unwrap().insert(full.into(), hash(text.as_bytes()));
+        self.touched.lock().unwrap().insert(self.shown(full));
         if !is_prose(full) {
             self.unchecked.store(true, Ordering::Relaxed);
         }
@@ -1203,6 +1228,7 @@ impl Tools {
             }
         }
         let _ = c.save(self.brain.lock().unwrap().dir());
+        *self.last_check.lock().unwrap() = Some(c.clone());
         self.ui.event(Event::Checked(c));
     }
 
@@ -1230,10 +1256,16 @@ impl Tools {
         let title = format!("Check {line}");
         self.ui.event(Event::ToolStart { id, title: title.clone(), name: "check".into(), path: None });
         let mut hint = String::new();
+        let began = Instant::now();
         let (done, summary) = match self.check_twice(id, line, &mut hint) {
             Ok(r) => r,
             Err(e) => (Check { text: e.clone(), ..Check::default() }, e),
         };
+        {
+            let mut t = self.tally.lock().unwrap();
+            t.checks += 1;
+            t.check_time += began.elapsed();
+        }
         let mut text = done.text;
         if no_internet(&text) && !done.ok {
             text += "\n(The check runs without internet.)";

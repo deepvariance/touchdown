@@ -87,17 +87,27 @@ impl Error {
             .or(e["detail"].as_str())
             .map(str::to_string)
             .unwrap_or_else(|| format!("the server answered with status {status}"));
+        // The name of the problem can be in either field, and some servers only say it in words.
+        let names = ["type", "code", "status"].map(|k| e[k].as_str().unwrap_or("").to_lowercase());
         let lower = message.to_lowercase();
         let too_long = status != 429
-            && [
-                "context length",
-                "context_length",
-                "maximum context",
-                "prompt is too long",
-                "too many tokens",
-            ]
-            .iter()
-            .any(|s| lower.contains(s));
+            && (names.iter().any(|n| n.contains("context_length") || n.contains("exceed_context"))
+                || names[0] == "request_too_large"
+                || [
+                    "context length",
+                    "context_length",
+                    "context window",
+                    "context size",
+                    "maximum context",
+                    "maximum prompt length",
+                    "prompt is too long",
+                    "input is too long",
+                    "too many tokens",
+                    "exceeds the maximum number of tokens",
+                    "reduce the length of the messages",
+                ]
+                .iter()
+                .any(|s| lower.contains(s)));
         let kind = match (status, ty) {
             _ if too_long => ErrorKind::TooLong,
             (_, "insufficient_credit" | "spend_limit_reached" | "insufficient_quota") => ErrorKind::Credit,

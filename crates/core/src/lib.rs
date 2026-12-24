@@ -11,6 +11,7 @@ pub mod fetch;
 pub mod git;
 pub mod hooks;
 pub mod ideas;
+pub mod log;
 pub mod mcp;
 pub mod parallel;
 pub mod plugins;
