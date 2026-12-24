@@ -3,11 +3,26 @@
 use regex::Regex;
 use std::fs;
 use std::path::Path;
-use std::sync::OnceLock;
+use std::sync::{OnceLock, RwLock};
 
 #[derive(Default)]
 pub struct Redactor {
     known: Vec<String>,
+}
+
+/// Secrets that arrive while the program runs, such as renewed tokens. They count for every `Redactor`.
+static LEARNED: RwLock<Vec<String>> = RwLock::new(Vec::new());
+
+pub(crate) fn learn(secret: &str) {
+    if secret.len() >= 8 && !LEARNED.read().unwrap().iter().any(|s| s == secret) {
+        LEARNED.write().unwrap().push(secret.into());
+    }
+}
+
+/// For texts from a tool server, before anything cuts them.
+pub(crate) fn hide_learned(text: &str) -> String {
+    let all = LEARNED.read().unwrap();
+    all.iter().fold(text.to_string(), |t, s| if t.contains(s) { t.replace(s, "[hidden secret]") } else { t })
 }
 
 fn secret_name(name: &str) -> bool {
@@ -78,7 +93,7 @@ impl Redactor {
             ))
             .expect("built-in pattern")
         });
-        let mut out = text.to_string();
+        let mut out = hide_learned(text);
         for k in &self.known {
             if out.contains(k.as_str()) {
                 out = out.replace(k.as_str(), "[hidden secret]");
@@ -98,7 +113,14 @@ pub fn is_secret_file(path: &Path) -> bool {
     (name == ".env" || name.starts_with(".env.")) && !is_example(&name)
         || matches!(
             name.as_str(),
-            ".netrc" | ".npmrc" | ".pypirc" | "id_rsa" | "id_ed25519" | "id_ecdsa" | "keys.toml"
+            ".netrc"
+                | ".npmrc"
+                | ".pypirc"
+                | "id_rsa"
+                | "id_ed25519"
+                | "id_ecdsa"
+                | "keys.toml"
+                | "mcp-tokens.json"
         )
         || [".pem", ".p12", ".pfx", ".keystore"].iter().any(|e| name.ends_with(e))
 }

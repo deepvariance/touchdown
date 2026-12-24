@@ -7,6 +7,7 @@ use touchdown_models::chatgpt::Account;
 use touchdown_models::{Error, ErrorKind};
 
 const FILE: &str = "chatgpt.json";
+const LOCK: &str = "chatgpt.lock";
 
 pub fn load(home: &Home) -> Account {
     std::fs::read(home.path(FILE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
@@ -14,21 +15,6 @@ pub fn load(home: &Home) -> Account {
 
 pub fn save(home: &Home, a: &Account) -> Result<()> {
     home.write_private(FILE, &serde_json::to_string_pretty(a).map_err(|e| e.to_string())?)
-}
-
-/// Held while renewing; other Touchdown windows wait here.
-struct Lock(#[allow(dead_code)] std::fs::File);
-
-fn lock(home: &Home) -> Result<Lock> {
-    home.create()?;
-    let f = std::fs::File::create(home.path("chatgpt.lock")).map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    {
-        use std::os::fd::AsRawFd;
-        // Ends by itself when the file closes, also after a crash.
-        unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) };
-    }
-    Ok(Lock(f))
 }
 
 /// A sign-in that is good for at least a few minutes.
@@ -43,7 +29,7 @@ pub fn ready(home: &Home) -> Result<Account, Error> {
         return Ok(a);
     }
     let io = |m: String| Error::new(ErrorKind::Invalid, m);
-    let _lock = lock(home).map_err(io)?;
+    let _lock = home.lock(LOCK).map_err(io)?;
     // Another window may have renewed it while we waited.
     let a = load(home);
     if !a.signed_in() {
@@ -59,7 +45,7 @@ pub fn ready(home: &Home) -> Result<Account, Error> {
 
 /// Signs out here and at ChatGPT. Returns false if there was nothing to end.
 pub fn sign_out(home: &Home) -> Result<bool> {
-    let _lock = lock(home)?;
+    let _lock = home.lock(LOCK)?;
     let a = load(home);
     if !a.signed_in() {
         return Ok(false);

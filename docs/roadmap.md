@@ -12,7 +12,6 @@ Touchdown has the full loop, `.brain`, all providers, media, going back, web pag
 ## Later
 
 - Windows
-- Browser sign-in (OAuth) for tool servers
 - Errors from language servers
 - An extension for VS Code
 - Better pictures in terminals that can show real images

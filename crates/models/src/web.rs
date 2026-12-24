@@ -12,7 +12,7 @@ use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
 const MAX_BYTES: u64 = 5 << 20;
 
 /// Addresses inside a home, office or cloud machine. A page must never be able to point there.
-fn is_public(ip: IpAddr) -> bool {
+pub(crate) fn is_public(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(a) => {
             let [x, y, ..] = a.octets();
@@ -65,7 +65,8 @@ impl Resolver for PublicOnly {
     }
 }
 
-fn agent(local: bool) -> ureq::Agent {
+/// `local` allows addresses that are not public.
+pub(crate) fn agent(local: bool) -> ureq::Agent {
     static PUBLIC: OnceLock<ureq::Agent> = OnceLock::new();
     let config = || {
         ureq::Agent::config_builder()
@@ -123,6 +124,11 @@ pub fn host(url: &str) -> Option<String> {
     }
     let uri: ureq::http::Uri = url[..url.find('#').unwrap_or(url.len())].parse().ok()?;
     uri.host().map(|h| h.trim_end_matches('.').to_lowercase())
+}
+
+/// An address on this computer itself.
+pub fn this_computer(url: &str) -> bool {
+    host(url).is_some_and(|h| matches!(h.as_str(), "localhost" | "127.0.0.1" | "[::1]" | "::1"))
 }
 
 fn join(base: &str, to: &str) -> String {

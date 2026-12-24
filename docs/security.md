@@ -7,6 +7,7 @@
 3. **A second model** that sees your request and the risky command, but nothing the first model read, so text hidden in a file cannot talk to it directly. After three refusals in a turn, it asks you.
 4. **Undo and going back**, stored outside the project.
 5. **Your own rules**, which can block more commands and protect files, but never allow what the fixed rules forbid.
+6. **Browser sign-ins for tool servers** are kept in `~/.config/touchdown/mcp-tokens.json`, which only you can read. A token is sent only to the exact address it was made for, and hidden from the model. A server on the internet cannot send the sign-in to an address inside your network.
 
 ## What does not
 

@@ -4,7 +4,9 @@
 //! request says which version it speaks. Older servers want `initialize` first.
 
 use crate::Result;
-use crate::redact::secret_env;
+use crate::config::Home;
+use crate::redact::{hide_learned, learn, secret_env};
+use crate::signin::{self, Access};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
@@ -13,7 +15,8 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant};
-use touchdown_models::{Cancel, ToolSpec, media, rpc};
+use touchdown_models::oauth::{App, challenge_value};
+use touchdown_models::{Cancel, Secret, ToolSpec, media, rpc};
 
 const NEW: &str = "2026-07-28";
 const OLD: &str = "2025-06-18";
@@ -27,6 +30,8 @@ pub struct ServerConfig {
     /// Set for a server at a web address; `command` is empty then.
     pub url: String,
     pub headers: Vec<(String, String)>,
+    /// For a browser sign-in where the server does not register programs by itself.
+    pub oauth: App,
     /// Variables of the user's computer that this server gets.
     pub uses: Vec<String>,
 }
@@ -74,6 +79,13 @@ pub fn read(path: &Path) -> Result<Vec<ServerConfig>> {
         c.headers = pairs(&s["headers"]);
         if let Some(url) = s["url"].as_str() {
             c.url = expand(url, &mut c.uses);
+            let mut text =
+                |k: &str| s["oauth"][k].as_str().map(|v| expand(v, &mut c.uses)).unwrap_or_default();
+            c.oauth = App {
+                client: text("clientId"),
+                secret: Some(text("clientSecret")).filter(|s| !s.is_empty()).map(Secret::new),
+                scope: text("scope"),
+            };
         } else if let Some(command) = s["command"].as_str() {
             c.command = command.into();
             c.args =
@@ -106,8 +118,17 @@ type Waiting = Arc<Mutex<HashMap<u64, mpsc::Sender<Value>>>>;
 
 /// How messages reach the server.
 enum Link {
-    Program { child: Mutex<Child>, stdin: Arc<Mutex<ChildStdin>>, waiting: Waiting },
-    Web { url: String, headers: Vec<(String, String)>, session: Mutex<Option<String>> },
+    Program {
+        child: Mutex<Child>,
+        stdin: Arc<Mutex<ChildStdin>>,
+        waiting: Waiting,
+    },
+    Web {
+        url: String,
+        headers: Vec<(String, String)>,
+        session: Mutex<Option<String>>,
+        access: Option<Access>,
+    },
 }
 
 pub struct Server {
@@ -149,7 +170,7 @@ impl Drop for Server {
                 let _ = c.wait();
             }
             Link::Web { url, session, .. } if session.lock().unwrap().is_some() => {
-                rpc::close(url, &self.headers("", &Value::Null));
+                rpc::close(url, &self.signed_headers());
             }
             Link::Web { .. } => {}
         }
@@ -230,21 +251,28 @@ fn header_arguments(schema: &Value) -> Option<Vec<(String, String)>> {
 }
 
 impl Server {
-    pub fn start(c: &ServerConfig, root: &Path, timeout: Duration) -> Result<Server> {
+    pub fn start(c: &ServerConfig, root: &Path, home: &Home, timeout: Duration) -> Result<Server> {
         let web = !c.url.is_empty();
         let link = match web {
             false => start_program(c, root)?,
             true => {
-                let host = touchdown_models::web::host(&c.url)
-                    .ok_or_else(|| format!("{}: `{}` is not a web address", c.name, c.url))?;
-                let local = matches!(host.as_str(), "localhost" | "127.0.0.1" | "[::1]" | "::1");
+                if touchdown_models::web::host(&c.url).is_none() {
+                    return Err(format!("{}: `{}` is not a web address", c.name, c.url));
+                }
+                c.oauth.secret.iter().for_each(|s| learn(s.expose()));
+                let local = touchdown_models::web::this_computer(&c.url);
                 if !local && !c.headers.is_empty() && !c.url.starts_with("https://") {
                     return Err(format!(
                         "{}: use https, or others could read what is in its headers",
                         c.name
                     ));
                 }
-                Link::Web { url: c.url.clone(), headers: c.headers.clone(), session: Mutex::new(None) }
+                Link::Web {
+                    url: c.url.clone(),
+                    headers: c.headers.clone(),
+                    session: Mutex::new(None),
+                    access: Access::new(home, c),
+                }
             }
         };
         let mut s = Server {
@@ -258,10 +286,6 @@ impl Server {
             version: OnceLock::new(),
         };
         let cancel = Cancel::default();
-        let said = |f: Fail| match f.status {
-            401 | 403 => format!("{}: it wants a sign-in. Put its key in `headers`.", c.name),
-            _ => format!("{}: {}", c.name, one_reason(&f)),
-        };
         if web {
             // The new version first: a server that does not know it says so at once.
             match s.request("server/discover", json!({}), timeout, &cancel) {
@@ -270,26 +294,48 @@ impl Server {
                 Err(f) if f.code == -32022 => {
                     if !f.data["supported"].as_array().is_some_and(|l| l.iter().any(|v| v == NEW)) {
                         s.new = false;
-                        s.hello(timeout, &cancel).map_err(said)?;
+                        s.hello(timeout, &cancel).map_err(|f| s.why(&f))?;
                     }
                 }
-                Err(f) if matches!(f.status, 0 | 401 | 403 | 500..) => return Err(said(f)),
+                Err(f) if matches!(f.status, 0 | 401 | 403 | 500..) => return Err(s.why(&f)),
                 Err(_) => {
                     s.new = false;
-                    s.hello(timeout, &cancel).map_err(said)?;
+                    s.hello(timeout, &cancel).map_err(|f| s.why(&f))?;
                 }
             }
         } else if let Err(f) = s.hello(timeout, &cancel) {
             // Almost every program still knows the old greeting, so asking for it first is quicker.
             // One that only speaks the new version refuses it.
             if f.code == 0 {
-                return Err(said(f));
+                return Err(s.why(&f));
             }
             s.new = true;
-            s.request("server/discover", json!({}), timeout, &cancel).map_err(said)?;
+            s.request("server/discover", json!({}), timeout, &cancel).map_err(|f| s.why(&f))?;
         }
-        s.read_tools(timeout, &cancel).map_err(said)?;
+        // On its own line, because reading fills in the server.
+        let r = s.read_tools(timeout, &cancel);
+        r.map_err(|f| s.why(&f))?;
         Ok(s)
+    }
+
+    /// What went wrong, and what the user can do about it.
+    fn why(&self, f: &Fail) -> String {
+        let own = match &self.link {
+            Link::Web { access, .. } => access.as_ref(),
+            Link::Program { .. } => None,
+        };
+        let what = match (f.status, own) {
+            (401, Some(a)) => format!("it wants a sign-in. Run {}, or put its key in `headers`", a.command()),
+            (401, None) => "it did not accept the key in `headers`".into(),
+            (403, Some(a)) if f.data["scope"].is_string() => format!(
+                "it needs the rights \"{}\". Add them to \"scope\" under \"oauth\" in its settings, then run {}",
+                crate::text::one_line(f.data["scope"].as_str().unwrap_or(""), 200),
+                a.command()
+            ),
+            (403, _) => format!("it refused access: {}", one_reason(f)),
+            _ => one_reason(f),
+        };
+        format!("{}: {what}", self.name)
     }
 
     /// The opening of the older protocol.
@@ -312,7 +358,7 @@ impl Server {
                 let _ = send(stdin, &v);
             }
             Link::Web { url, .. } => {
-                let headers = self.headers("", &Value::Null);
+                let headers = self.signed_headers();
                 let _ = rpc::post(url, &headers, &v, Duration::from_secs(10), cancel, &|_| true, &mut |_| {});
             }
         }
@@ -352,6 +398,15 @@ impl Server {
 
     pub fn is_read_only(&self, tool: &str) -> bool {
         self.read_only.iter().any(|t| t == tool)
+    }
+
+    /// For messages that nobody waits for: the token as it is, never renewed.
+    fn signed_headers(&self) -> Vec<(String, String)> {
+        let mut h = self.headers("", &Value::Null);
+        if let Link::Web { access: Some(a), .. } = &self.link {
+            h.extend(a.saved().map(bearer));
+        }
+        h
     }
 
     fn headers(&self, method: &str, params: &Value) -> Vec<(String, String)> {
@@ -414,21 +469,46 @@ impl Server {
             Link::Program { stdin, waiting, .. } => {
                 (200, self.ask_program(stdin, waiting, id, &body, timeout, cancel)?)
             }
-            Link::Web { url, session, .. } => {
-                let a = rpc::post(
-                    url,
-                    &headers,
-                    &body,
-                    timeout,
-                    cancel,
-                    &|v| v["id"] == id && v["method"].is_null(),
-                    &mut |v| {
-                        if let Some(answer) = v["method"].is_string().then(|| answer_to(&v)).flatten() {
-                            self.tell(answer, cancel);
-                        }
-                    },
-                )
-                .map_err(|e| Fail::from(e.message))?;
+            Link::Web { url, session, access, .. } => {
+                let ask = |token: Option<String>| {
+                    let mut headers = headers.clone();
+                    headers.extend(token.map(bearer));
+                    rpc::post(
+                        url,
+                        &headers,
+                        &body,
+                        timeout,
+                        cancel,
+                        &|v| v["id"] == id && v["method"].is_null(),
+                        &mut |v| {
+                            if let Some(answer) = v["method"].is_string().then(|| answer_to(&v)).flatten() {
+                                self.tell(answer, cancel);
+                            }
+                        },
+                    )
+                    .map_err(|e| Fail::from(e.message))
+                };
+                let renew = |refused: Option<&str>| match access {
+                    Some(a) => a.token(refused),
+                    None => Ok(None),
+                };
+                let token = renew(None)?;
+                let mut a = ask(token.clone())?;
+                // Refused before anything was done, so asking once more with a new token is safe.
+                if a.status == 401 && token.is_some() {
+                    a = ask(renew(token.as_deref())?)?;
+                }
+                if a.status == 403
+                    && challenge_value(&a.challenge, "error").as_deref() == Some("insufficient_scope")
+                {
+                    let data = json!({"scope": challenge_value(&a.challenge, "scope")});
+                    return Err(Fail {
+                        status: 403,
+                        text: "insufficient_scope".into(),
+                        data,
+                        ..Default::default()
+                    });
+                }
                 if method == "initialize" {
                     *session.lock().unwrap() = a.session;
                 }
@@ -481,9 +561,8 @@ impl Server {
 
     pub fn call(&self, tool: &str, args: Value, cancel: &Cancel) -> Result<String> {
         let params = json!({"name": tool, "arguments": args});
-        let r = self
-            .request("tools/call", params, Duration::from_secs(300), cancel)
-            .map_err(|f| format!("{}: {}", self.name, one_reason(&f)))?;
+        let r =
+            self.request("tools/call", params, Duration::from_secs(300), cancel).map_err(|f| self.why(&f))?;
         // We never say that we can ask the user things for a server, so this should not happen.
         if r["resultType"] == "input_required" {
             return Err(format!("{} wants an answer that Touchdown cannot give", self.name));
@@ -503,19 +582,28 @@ impl Server {
         if text.trim().is_empty() && !r["structuredContent"].is_null() {
             text = r["structuredContent"].to_string();
         }
+        let text = hide_learned(&text);
         if r["isError"] == true { Err(text) } else { Ok(text) }
     }
 }
 
 fn one_reason(f: &Fail) -> String {
-    crate::text::one_line(&f.text, 300)
+    crate::text::one_line(&hide_learned(&f.text), 300)
+}
+
+fn bearer(token: String) -> (String, String) {
+    ("authorization".into(), format!("Bearer {token}"))
 }
 
 /// Starts all servers at once. One that fails is reported and skipped.
-pub fn start_all(list: &[ServerConfig], root: &Path) -> (Vec<Server>, Vec<String>) {
+pub fn start_all(list: &[ServerConfig], root: &Path, home: &Home) -> (Vec<Server>, Vec<String>) {
+    // Also hides the tokens of servers that are not used now.
+    signin::load(home);
     let results: Vec<_> = std::thread::scope(|s| {
-        let jobs: Vec<_> =
-            list.iter().map(|c| s.spawn(move || Server::start(c, root, Duration::from_secs(20)))).collect();
+        let jobs: Vec<_> = list
+            .iter()
+            .map(|c| s.spawn(move || Server::start(c, root, home, Duration::from_secs(20))))
+            .collect();
         jobs.into_iter().map(|j| j.join().unwrap_or_else(|_| Err("crashed".into()))).collect()
     });
     let (mut ok, mut bad) = (vec![], vec![]);
