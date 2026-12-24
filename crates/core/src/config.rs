@@ -238,7 +238,7 @@ pub struct Config {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Think {
-    /// As the model does by itself, and longer once the check has failed.
+    /// As the model does by itself, and longer once the check has failed or the work goes in circles.
     #[default]
     Auto,
     Low,
@@ -258,7 +258,7 @@ impl Think {
             .map(|x| x.1)
     }
 
-    /// What to ask for. `failed`: the check failed in this turn.
+    /// What to ask for. `failed`: the check failed in this turn, or the work went in circles.
     pub fn effort(self, failed: bool) -> Option<Effort> {
         match self {
             Think::Auto => failed.then_some(Effort::High),

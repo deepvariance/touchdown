@@ -1121,3 +1121,24 @@ fn the_coverage_tool_nyc_has_a_place_to_write() {
         b.tool_results()
     );
 }
+
+#[test]
+fn work_that_goes_in_circles_is_told_to_step_back() {
+    let mut n = 0;
+    let b = Bed::new(&calc(), move |_| {
+        n += 1;
+        if n > 8 {
+            return Reply::text("done");
+        }
+        // Other commands, always the same output.
+        Reply::call("shell", json!({"command": format!("cat calc.py calc.py # {n}")}))
+    });
+    b.agent().turn("look").unwrap();
+    let told = |c: &serde_json::Value| c["messages"].to_string().matches("You have made many calls").count();
+    let chats = b.chats();
+    let first = chats.iter().position(|c| told(c) == 1).unwrap();
+    assert_eq!(first, 6, "after one new output and five old ones");
+    assert!(chats[first - 1]["reasoning_effort"].is_null());
+    assert_eq!(chats[first]["reasoning_effort"], "high");
+    assert_eq!(told(chats.last().unwrap()), 1, "it counts anew");
+}

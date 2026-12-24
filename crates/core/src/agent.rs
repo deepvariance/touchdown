@@ -185,6 +185,39 @@ enum Why {
     Refused,
 }
 
+/// Said when the work goes in circles.
+const STEP_BACK: &str = "(Automatic, not written by the user.) You have made many calls without finishing. Stop collecting output and think it through before the next call: what do you know for certain, which of your assumptions has not held, and what is the smallest change that solves the task? Read the whole function instead of tracing it again. Remove code that you added only to look at things. Then make the change, or, if the work is done, finish now with a short answer.";
+
+/// Notices work that goes in circles: the same output again and again, or very many steps.
+#[derive(Default)]
+struct Circles {
+    seen: std::collections::HashSet<u64>,
+    again: usize,
+    steps: usize,
+}
+
+impl Circles {
+    fn saw(&mut self, tool: &str, text: &str) {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        (tool, text).hash(&mut h);
+        // Short answers such as "(no output)" are alike without meaning anything.
+        if !self.seen.insert(h.finish()) && text.len() > 40 {
+            self.again += 1;
+        }
+    }
+
+    /// Asked once after each step. Starts to count anew after it has said yes.
+    fn lost(&mut self) -> bool {
+        self.steps += 1;
+        let yes = self.again >= 5 || self.steps >= 40;
+        if yes {
+            (self.again, self.steps) = (0, 0);
+        }
+        yes
+    }
+}
+
 impl Agent {
     pub fn new(router: Arc<Router>, ui: Arc<dyn Ui>, cancel: Cancel, o: Options) -> Result<Agent> {
         let root = project_root(&o.dir)?;
@@ -672,6 +705,7 @@ impl Agent {
         let mut late = false;
         let mut repeats: HashMap<String, usize> = HashMap::new();
         let mut held = 0;
+        let mut circles = Circles::default();
         for _ in 0..self.max_steps {
             self.tools.cancel.check()?;
             self.read_inbox();
@@ -766,6 +800,7 @@ impl Agent {
             let mut images = vec![];
             let mut stuck = 0;
             for (call, done) in calls.iter().zip(results) {
+                circles.saw(&call.name, &done.text);
                 let mut text = done.text;
                 if !done.ok {
                     let n = repeats.entry(format!("{} {}", call.name, call.arguments)).or_default();
@@ -788,6 +823,11 @@ impl Agent {
             if stuck >= 5 {
                 self.notice("Stopped: the same step kept failing.");
                 return Ok(if last_check == Some(false) { self.failing() } else { Outcome::Stopped });
+            }
+            if circles.lost() {
+                self.failed = true; // so it thinks longer from here on
+                self.notice("No progress for a while. Asking the model to stop and think.");
+                self.push(Message::user(STEP_BACK));
             }
         }
         self.notice(format!("Stopped after {} steps. /continue goes on.", self.max_steps));
