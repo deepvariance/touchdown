@@ -1200,3 +1200,55 @@ fn the_model_hears_that_the_limit_is_near() {
     let told = b.chats().last().unwrap()["messages"].to_string().matches("limit is nearly reached").count();
     assert_eq!(told, 1);
 }
+
+#[test]
+fn a_missing_test_program_is_not_a_failure() {
+    let b = Bed::script(
+        &calc(),
+        vec![edit("calc.py", "a - b", "a + b"), Reply::text("Fixed."), Reply::text("Not tested.")],
+    );
+    let mut a = b.agent_with(|o| o.check = Some("no-such-test-tool -q".into()));
+    assert_eq!(a.turn("fix add").unwrap(), Outcome::Finished);
+    assert!(said(&b, "not installed here, so this is not tested"));
+    assert_eq!(b.chats().len(), 3, "one hint, then it ends");
+    assert!(b.chats()[2]["messages"].to_string().contains("This says nothing about your change"));
+
+    // The model can install what is missing.
+    let install = "printf '#!/bin/sh\\nexit 0\\n' > tool.sh && chmod +x tool.sh";
+    let b = Bed::script(
+        &calc(),
+        vec![
+            edit("calc.py", "a - b", "a + b"),
+            Reply::text("Fixed."),
+            Reply::call("shell", json!({"command": install})),
+            Reply::text("Installed."),
+        ],
+    );
+    b.ui.answers.lock().unwrap().extend([Answer::Yes, Answer::Yes]);
+    let mut a = b.agent_with(|o| o.check = Some("./tool.sh".into()));
+    assert_eq!(a.turn("fix add").unwrap(), Outcome::Passed);
+}
+
+#[test]
+fn no_tests_means_it_only_builds() {
+    let check = "echo 'test result: ok. 0 passed; 0 failed; 0 ignored'";
+    let b = Bed::script(&calc(), vec![edit("calc.py", "a - b", "a + b"), Reply::text("Fixed.")]);
+    assert_eq!(b.agent_with(|o| o.check = Some(check.into())).turn("fix add").unwrap(), Outcome::Builds);
+}
+
+#[test]
+fn passing_tests_are_no_circle() {
+    let mut n = 0;
+    let b = Bed::new(&calc(), move |_| {
+        n += 1;
+        if n > 12 {
+            return Reply::text("done");
+        }
+        Reply::call(
+            "shell",
+            json!({"command": format!("echo 'Ran 1 test in 0.000s, as fast as ever before'; echo; echo OK # {n}")}),
+        )
+    });
+    b.agent().turn("look").unwrap();
+    assert!(!said(&b, "No progress for a while"));
+}

@@ -147,7 +147,7 @@ impl Looker<'_> {
         let new = self.run(look, place, "with", now, &[])?;
         self.cancel.check().map_err(|e| e.message)?;
         // A test that does not even start, or whose name we cannot read, says nothing about the work.
-        if new.timed_out || !new.ok && new.failed.is_empty() {
+        if new.unknown() || !new.ok && new.failed.is_empty() {
             return Ok(Seen::Nothing("the new tests did not run properly".into()));
         }
         let before = self.run(look, place, "without", now, old)?;

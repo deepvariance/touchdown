@@ -44,6 +44,7 @@ Faster and cheaper.
 More to trust.
 
 - Projects without tests are at least built. Touchdown then says that it builds, not that it works
+- When the test program is not installed, Touchdown says that the work is not tested. It no longer counts as a failure
 - You are told when the agent changes tests that existed before
 - Optional: a second look, where a fresh conversation writes tests for your request (`second_look = true`). Each test must rest on your words or on what worked before, or it is ignored
 - Optional: the model sees new problems right after an edit (`edit_check = "auto"`)

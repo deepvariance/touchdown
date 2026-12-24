@@ -772,7 +772,24 @@ impl Agent {
                 }
                 let Some(check) = self.tools.run_check() else { return Ok(Outcome::Finished) };
                 self.tools.cancel.check()?;
-                last_check = (!check.timed_out).then_some(check.ok);
+                last_check = (!check.unknown()).then_some(check.ok);
+                if check.missing {
+                    self.notice(
+                        "The check needs a program that is not installed here, so this is not tested.",
+                    );
+                    if late {
+                        return Ok(Outcome::Finished);
+                    }
+                    late = true;
+                    self.push(Message::user(format!(
+                        "(Automatic check, not written by the user.) `{}` could not run, because a program is missing:\n{}\n\nThis says nothing about your change. If it is one of the project's own packages, install them the usual way. If not, change nothing, do not look for a way around it, and tell the user what is missing and that the work is not tested.",
+                        self.tools.check.as_deref().unwrap_or(""),
+                        crate::text::tail(&check.text, 2000),
+                    )));
+                    // So the check runs again after an installation.
+                    self.tools.unchecked.store(true, Ordering::Relaxed);
+                    continue;
+                }
                 if check.timed_out {
                     let minutes = self.tools.router.config.read().unwrap().check_minutes;
                     self.notice(format!(
@@ -826,7 +843,10 @@ impl Agent {
             let mut images = vec![];
             let mut stuck = 0;
             for (call, done) in calls.iter().zip(results) {
-                circles.saw(&call.name, &done.text);
+                // Tests that pass say the same each time, and that is progress.
+                if !(done.ok && crate::results::read(true, &done.text).passed.is_some()) {
+                    circles.saw(&call.name, &done.text);
+                }
                 let mut text = done.text;
                 if !done.ok {
                     let n = repeats.entry(format!("{} {}", call.name, call.arguments)).or_default();
@@ -862,7 +882,10 @@ impl Agent {
 
     /// What a passing check means in this project.
     fn passed(&self) -> Outcome {
-        if self.tools.builds { Outcome::Builds } else { Outcome::Passed }
+        // `cargo test` and others are happy with no tests at all.
+        let none =
+            self.tools.last_check.lock().unwrap().as_ref().is_some_and(|c| c.ok && c.passed == Some(0));
+        if self.tools.builds || none { Outcome::Builds } else { Outcome::Passed }
     }
 
     /// The check fails at the end. If it passed before the second look sent the work back, the files go

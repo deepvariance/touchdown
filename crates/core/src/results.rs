@@ -30,10 +30,19 @@ pub struct Check {
     pub ok: bool,
     /// It was stopped at the time limit, so nobody knows whether it would pass.
     pub timed_out: bool,
+    /// A program that the check needs is not installed, so nothing was tested.
+    pub missing: bool,
     pub text: String,
     /// What running it again showed about a failure, for the model.
     pub hint: String,
     pub failed: Vec<String>,
+}
+
+impl Check {
+    /// Nobody knows whether the work passes: that is neither good nor bad.
+    pub fn unknown(&self) -> bool {
+        self.timed_out || self.missing
+    }
 }
 
 /// The same check for these tests only, where the test tool can do that and the command is a plain one.

@@ -1445,6 +1445,13 @@ impl Tools {
         if first.code.is_none() {
             return Ok((Check { text, ..Check::default() }, "stopped".into()));
         }
+        // What a shell says when it does not find a program.
+        if first.code == Some(127) && c.failed.is_empty() {
+            return Ok((
+                Check { missing: true, text, ..Check::default() },
+                "not tested: a program is missing".into(),
+            ));
+        }
         // Nothing to learn from a second run: a build error, or a failure that is known to be real.
         if c.failed.is_empty() || c.failed.iter().all(|f| self.confirmed.lock().unwrap().contains(f)) {
             return real(c, text, took);

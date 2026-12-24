@@ -329,17 +329,17 @@ impl Work<'_> {
         } else {
             let mut a = self.agent(n, self.cancel, &total)?;
             if let Some(check) = a.tools.run_check() {
-                let (mut ok, output) = (check.ok, check.text);
+                let (unknown, mut ok, output) = (check.unknown(), check.ok, check.text);
                 let mut old = None;
-                if check.timed_out {
+                if unknown {
                     a.tools.ui.event(Event::Notice(
-                        "The check did not finish in time, so the combined work is not tested.".into(),
+                        "The check did not run to its end, so the combined work is not tested.".into(),
                     ));
                 } else if !ok {
                     old = self.failed_before(place, start)?;
                     report.old_failure = nothing_new(&old, &output);
                 }
-                if !ok && !check.timed_out && !report.old_failure {
+                if !ok && !unknown && !report.old_failure {
                     a.tools.ui.event(Event::Notice("The combined work fails its check. Fixing it.".into()));
                     let goals: Vec<&str> = self.tasks.iter().map(|t| t.0.as_str()).collect();
                     let leave = match &old {
@@ -362,7 +362,7 @@ impl Work<'_> {
                         report.old_failure = a.tools.run_check().is_some_and(|c| nothing_new(&old, &c.text));
                     }
                 }
-                report.check = (!report.old_failure && !check.timed_out).then_some(ok);
+                report.check = (!report.old_failure && !unknown).then_some(ok);
             }
         }
         let commit = git(&total, &["rev-parse", "HEAD"])?;
@@ -378,7 +378,7 @@ impl Work<'_> {
             self.cancel.clone(),
             (self.options)(usize::MAX, &dir),
         )?;
-        let old = a.tools.run_check().filter(|c| !c.ok && !c.timed_out);
+        let old = a.tools.run_check().filter(|c| !c.ok && !c.unknown());
         Ok(old.map(|c| c.failed))
     }
 
