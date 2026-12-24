@@ -35,6 +35,8 @@ Faster and cheaper.
 - When the check is slow, the closest tests run first. The whole check always has the last word
 - `/effort` sets how long the model thinks. By default it thinks harder once the check has failed
 - A model that stops in the middle of its thoughts is told to go on. Before, Touchdown could take the broken-off thoughts for the final answer
+- At 90% of the spending limit the model is told to finish up, so that work is not cut off in the middle
+- Two agents that would do the same work are noticed before they start
 - When the agent goes in circles, Touchdown notices, tells the model to step back, and lets it think longer
 - Better use of the cache at Anthropic, OpenAI and OpenRouter. `touchdown stats` says when a cache was lost, and why
 - DeepSeek's own API refused requests after the model had been thinking. Fixed
@@ -43,7 +45,8 @@ More to trust.
 
 - Projects without tests are at least built. Touchdown then says that it builds, not that it works
 - You are told when the agent changes tests that existed before
-- Optional: a second look, where a fresh conversation writes tests for your request (`second_look = true`), and new problems right after an edit (`edit_check = "auto"`)
+- Optional: a second look, where a fresh conversation writes tests for your request (`second_look = true`). Each test must rest on your words or on what worked before, or it is ignored
+- Optional: the model sees new problems right after an edit (`edit_check = "auto"`)
 - Finding functions and classes misses far fewer, in more languages, and knows about an edit at once. Notes carry a date
 - The check is found by itself for .NET, Ruby, PHP, Deno and CMake too
 - Skills with `disable-model-invocation: true` run only when you call them

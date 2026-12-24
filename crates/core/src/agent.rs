@@ -153,6 +153,8 @@ pub struct Agent {
     cache_lost: Vec<String>,
     /// The second look of this turn.
     look: Option<Looked>,
+    /// The spending limit that the model was told is near.
+    limit_near: f64,
 }
 
 struct Kept {
@@ -187,6 +189,8 @@ enum Why {
 
 /// Said when the work goes in circles.
 const STEP_BACK: &str = "(Automatic, not written by the user.) You have made many calls without finishing. Stop collecting output and think it through before the next call: what do you know for certain, which of your assumptions has not held, and what is the smallest change that solves the task? Read the whole function instead of tracing it again. Remove code that you added only to look at things. Then make the change, or, if the work is done, finish now with a short answer.";
+
+const FINISH_UP: &str = "(Automatic, not written by the user.) The spending limit is nearly reached. Start nothing new. Bring what you are working on to a state that works, take back anything half done, and finish with a short answer that says what is done and what is still open.";
 
 const GO_ON: &str = "(Automatic, not written by the user.) You stopped before you answered. Go on with the task: make the next call. If the work is done, say so in a short answer.";
 
@@ -384,6 +388,7 @@ impl Agent {
             kept: None,
             cache_lost: vec![],
             look: None,
+            limit_near: 0.0,
         })
     }
 
@@ -724,6 +729,7 @@ impl Agent {
             self.tools.cancel.check()?;
             self.read_inbox();
             self.guard_spending().map_err(invalid)?;
+            self.warn_of_limit();
             let target = self.target().map_err(invalid)?;
             self.shorten_if_needed(&target)?;
             let began = Instant::now();
@@ -992,6 +998,19 @@ impl Agent {
             let (text, images) = self.attach(&t);
             self.push(Message::User { text: self.tools.redactor.clean(&text), images });
         }
+    }
+
+    /// Tells the model once when nine tenths of the spending limit are used, so that it ends well instead
+    /// of being cut off in the middle.
+    fn warn_of_limit(&mut self) {
+        let (spent, limit) =
+            (self.tools.router.spent(), self.tools.router.config.read().unwrap().spend_limit_usd);
+        if spent < limit * 0.9 || self.limit_near == limit {
+            return;
+        }
+        self.limit_near = limit;
+        self.notice("Nine tenths of the spending limit are used. The model is told to finish up.");
+        self.push(Message::user(FINISH_UP));
     }
 
     fn guard_spending(&mut self) -> Result<()> {

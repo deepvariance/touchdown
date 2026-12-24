@@ -62,6 +62,8 @@ pub struct Tools {
     pub tally: Mutex<Tally>,
     /// Set by edits, cleared when the check passes.
     pub unchecked: AtomicBool,
+    /// Helpers were held back because two had the same job. The next try goes through.
+    same_job: AtomicBool,
     /// The model ran the check itself and it passed.
     pub self_checked: AtomicBool,
     /// The tests that failed for these files, by their id in the undo store.
@@ -372,6 +374,7 @@ impl Tools {
             undo: s.undo,
             request: Default::default(),
             unchecked: Default::default(),
+            same_job: Default::default(),
             touched: Default::default(),
             last_check: Default::default(),
             tally: Default::default(),
@@ -1507,6 +1510,31 @@ impl Tools {
         }
     }
 
+    /// Two helpers with the same job, and why. Only tasks that look alike are worth a question to the
+    /// small model; without a clear answer they count as separate.
+    fn twice(&self, goals: &[parallel::Goal]) -> Option<(String, String, String)> {
+        let pairs: Vec<(usize, usize)> = (0..goals.len())
+            .flat_map(|a| (a + 1..goals.len()).map(move |b| (a, b)))
+            .filter(|&(a, b)| parallel::alike(&goals[a].task, &goals[b].task))
+            .collect();
+        if pairs.is_empty() {
+            return None;
+        }
+        let mut ask = String::from("Tasks:\n");
+        for (i, g) in goals.iter().enumerate() {
+            ask += &format!("{}. {}\n", i + 1, middle_cut(&self.redactor.clean(&g.task), 1500));
+        }
+        let list: Vec<String> = pairs.iter().map(|(a, b)| format!("{} and {}", a + 1, b + 1)).collect();
+        ask += &format!("\nPairs to compare: {}", list.join(", "));
+        let v = small_answer(&self.router, &self.cancel, prompt::SAME_JOB, ask)?;
+        let n = |i: usize| (v["same"][i].as_u64()? as usize).checked_sub(1);
+        let (a, b) = (n(0)?, n(1)?);
+        pairs.contains(&(a.min(b), a.max(b))).then(|| {
+            let why = one_line(v["reason"].as_str().unwrap_or("their tasks are alike"), 200);
+            (goals[a].name.clone(), goals[b].name.clone(), why)
+        })
+    }
+
     fn start_agents(&self, id: u64, a: &Value) -> Result<Out> {
         let list = entries(a);
         let word = |v: &Value, k: &str| v[k].as_str().unwrap_or("").trim().to_string();
@@ -1522,6 +1550,14 @@ impl Tools {
         }
         if !(2..=8).contains(&goals.len()) {
             return Err("give 2 to 8 agents; do a single task yourself".into());
+        }
+        if self.same_job.swap(false, Ordering::Relaxed) {
+            // Told once already, so it means it.
+        } else if let Some((a, b, why)) = self.twice(&goals) {
+            self.same_job.store(true, Ordering::Relaxed);
+            return Err(format!(
+                "nothing was started, because `{a}` and `{b}` would do the same work: {why}. Give every agent a part of its own and name the files it owns, or do it yourself. If the two really are separate, call start_agents again as it is."
+            ));
         }
         let about: Vec<String> =
             goals.iter().map(|g| format!("{}: {}", g.name, one_line(&g.task, 160))).collect();
@@ -1787,16 +1823,22 @@ pub(crate) fn review(
     action: &str,
     why: &str,
 ) -> Option<(bool, String)> {
-    let judge = router.config.read().unwrap().presets.judge.clone();
-    let main = router.config.read().unwrap().model.clone();
-    let t = router.target(&judge, Level::Fast).or_else(|_| router.target(&main, Level::Fast)).ok()?;
     // Secrets go first: a cut could leave half of one, which nothing would recognise.
     let short = |t: &str| middle_cut(&redactor.clean(t), 4000);
     let ask =
         format!("User's request:\n{}\n\nThe agent wants to run ({why}):\n{}", short(request), short(action));
+    let v = small_answer(router, cancel, prompt::JUDGE, ask)?;
+    Some((v["allow"].as_bool()?, one_line(v["reason"].as_str().unwrap_or("not needed for the request"), 200)))
+}
+
+/// One question to the small model that checks things. It answers with JSON, or this is `None`.
+fn small_answer(router: &Router, cancel: &Cancel, system: &str, ask: String) -> Option<Value> {
+    let judge = router.config.read().unwrap().presets.judge.clone();
+    let main = router.config.read().unwrap().model.clone();
+    let t = router.target(&judge, Level::Fast).or_else(|_| router.target(&main, Level::Fast)).ok()?;
     let req = Request {
         model: &t.info.id,
-        system: prompt::JUDGE,
+        system,
         messages: &[Message::user(ask)],
         tools: &[],
         max_tokens: 2000,
@@ -1804,8 +1846,7 @@ pub(crate) fn review(
     };
     let reply = router.complete(&t, &req, cancel, &mut |_| {}).ok()?;
     let text = reply.text();
-    let v: Value = serde_json::from_str(text.get(text.find('{')?..=text.rfind('}')?)?).ok()?;
-    Some((v["allow"].as_bool()?, one_line(v["reason"].as_str().unwrap_or("not needed for the request"), 200)))
+    serde_json::from_str(text.get(text.find('{')?..=text.rfind('}')?)?).ok()
 }
 
 /// The user started this skill, with `/name` or in the words that stand for it.

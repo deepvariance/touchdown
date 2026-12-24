@@ -56,7 +56,7 @@ When a job has parts that do not need each other, Touchdown can build them at th
 Write tests for the login, the search and the settings page. Use an agent for each.
 ```
 
-You do not have to mention agents. If your request names several separate parts, it decides by itself whether splitting makes sense. `/parallel` followed by the job always splits it.
+You do not have to mention agents. If your request names several separate parts, it decides by itself whether splitting makes sense. `/parallel` followed by the job always splits it. If two agents would do the same work, Touchdown holds them back once and asks the main agent to divide the job better.
 
 Each agent works in its own copy of the project and gets a tab at the top.
 
@@ -129,7 +129,7 @@ It runs when the agent thinks it is done, not after every edit. While it works, 
 
 Off by default, because it costs more and we are still measuring whether it helps. With `second_look = true` in `config.toml`, a fresh conversation gets your request and the change after the check has passed. It does not see what the first model thought. It writes two to five small tests in a copy of your project and runs them on the new code and on the old.
 
-Only a test that fails can send the work back, at most twice. If a repair breaks your own check, it is taken back. The new tests never end up in your project. This needs git and a sandbox.
+Every test has to name its reason: words from your request, or that the behaviour worked before. Touchdown checks that the reason is true, and ignores a failing test without one. Only a test that fails for a true reason can send the work back, at most twice. If a repair breaks your own check, it is taken back. The new tests never end up in your project. This needs git and a sandbox.
 
 **Slow tests.** The check may take 15 minutes. Change that with `check_minutes` in `config.toml`, or set a smaller check. A check that runs out of time counts as not tested. It does not count as failed.
 
@@ -195,7 +195,7 @@ search = "tavily"
 ```toml
 model = "auto"
 mode = "auto"          # auto, ask or plan
-spend_limit_usd = 5.0  # per session
+spend_limit_usd = 5.0  # per session; at 90% the model is told to finish up
 max_fix_rounds = 8     # how often a failing check is retried
 check_minutes = 15     # the check is stopped after this time
 effort = "auto"        # how long the model thinks: auto, low, medium or high

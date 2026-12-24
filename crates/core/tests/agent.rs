@@ -946,6 +946,10 @@ fn slow_checks_start_with_the_closest_tests() {
 
 /// The first model says it is done; the second look then writes `test` and says how to run it.
 fn looked(test: &'static str, main: Vec<Reply>) -> (Bed, Agent) {
+    looked_for("Why test_negative: \"fix add\"\nWhy test_three: \"Fix add\"", test, main)
+}
+
+fn looked_for(why: &'static str, test: &'static str, main: Vec<Reply>) -> (Bed, Agent) {
     let mut main = main.into_iter();
     let mut wrote = false;
     let b = Bed::new(&calc(), move |v| {
@@ -953,7 +957,7 @@ fn looked(test: &'static str, main: Vec<Reply>) -> (Bed, Agent) {
             return main.next().unwrap_or(Reply::text("done"));
         }
         if std::mem::replace(&mut wrote, true) {
-            return Reply::text("Two tests.\nRun: `python3 -m unittest -v test_new`");
+            return Reply::text(&format!("Two tests.\n{why}\nRun: `python3 -m unittest -v test_new`"));
         }
         Reply::call("write_file", json!({"path": "test_new.py", "content": test}))
     });
@@ -1165,4 +1169,34 @@ fn unfinished_thoughts_are_no_answer() {
     let b = Bed::script(&calc(), vec![echo(""), echo(""), echo("")]);
     assert_eq!(b.agent().turn("hello").unwrap(), Outcome::Finished);
     assert_eq!(b.chats().len(), 3);
+}
+
+#[test]
+fn a_test_without_a_true_reason_is_ignored() {
+    if !touchdown_core::sandbox::available() {
+        return;
+    }
+    // One quote is made up. The other test says that it worked before, and it did not.
+    let why = "Why test_negative: \"negative numbers too\"\nWhy test_three: worked before";
+    let main = vec![edit("calc.py", "a - b", "a * b"), Reply::text("Fixed.")];
+    let (b, mut a) = looked_for(why, MORE, main);
+    assert_eq!(a.turn("fix add").unwrap(), Outcome::Passed);
+    assert!(said(&b, "nothing in your request asks for it"));
+    assert!(b.read("calc.py").contains("a * b"), "the work is not sent back");
+}
+
+#[test]
+fn the_model_hears_that_the_limit_is_near() {
+    let b = Bed::new(&[("a.txt", "x")], move |v| {
+        match v["messages"].to_string().contains("The spending limit is nearly reached") {
+            true => Reply::text("Half is done; the rest is open."),
+            false => Reply::call("list_files", json!({})),
+        }
+    });
+    // One call costs about a tenth of a cent.
+    b.router.config.write().unwrap().spend_limit_usd = 0.0065;
+    b.agent().turn("go").unwrap();
+    assert!(said(&b, "Nine tenths of the spending limit"));
+    let told = b.chats().last().unwrap()["messages"].to_string().matches("limit is nearly reached").count();
+    assert_eq!(told, 1);
 }

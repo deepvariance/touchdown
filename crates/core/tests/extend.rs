@@ -541,3 +541,47 @@ fn new_skills_of_a_project_stay_off_until_accepted() {
     assert!(a.tools.refresh_skills().is_empty());
     assert_eq!(names(), ["one", "two"]);
 }
+
+/// The main agent gives two helpers a task about the same file; the small model says what it thinks.
+fn same_job(verdict: &'static str, tries: usize) -> Bed {
+    let mut n = 0;
+    let b = Bed::new(&[("a.py", "a\n")], move |req| {
+        let m = req["messages"].as_array().unwrap();
+        if req.to_string().contains("Pairs to compare: 1 and 2") {
+            return Reply::text(verdict);
+        }
+        if req.to_string().contains("You are one of 2") {
+            return Reply::text("finished here");
+        }
+        assert!(!m.is_empty());
+        n += 1;
+        let job = |n: &str, t: &str| json!({"name": n, "task": t});
+        match n <= tries {
+            true => Reply::call(
+                "start_agents",
+                json!({"agents": [job("one", "Speed up a.py"), job("two", "Make a.py faster")]}),
+            ),
+            false => Reply::text("ok"),
+        }
+    });
+    git(&b.project, &["add", "-A"]);
+    git(&b.project, &["commit", "-qm", "start"]);
+    b.agent().turn("make it fast, with agents").unwrap();
+    b
+}
+
+fn started(b: &Bed) -> usize {
+    b.ui.events.lock().unwrap().iter().filter(|e| matches!(e, Event::Crew(_))).count()
+}
+
+#[test]
+fn two_helpers_with_the_same_job_are_held_back_once() {
+    let same = r#"{"same": [1, 2], "reason": "both speed up a.py"}"#;
+    let b = same_job(same, 1);
+    assert_eq!(started(&b), 0);
+    assert!(b.tool_results()[0].contains("`one` and `two` would do the same work: both speed up a.py"));
+    assert_eq!(started(&same_job(same, 2)), 1, "the second time it means it");
+    // Separate work, or no clear answer: they start.
+    assert_eq!(started(&same_job(r#"{"same": null}"#, 1)), 1);
+    assert_eq!(started(&same_job("hard to say", 1)), 1);
+}

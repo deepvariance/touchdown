@@ -180,6 +180,26 @@ pub struct Goal {
     pub task: String,
 }
 
+/// Whether two tasks look so alike that they may be the same job: nearly the same words, or a file of
+/// code that both name.
+pub(crate) fn alike(a: &str, b: &str) -> bool {
+    use std::collections::BTreeSet;
+    let words = |t: &str| -> BTreeSet<String> {
+        let end = |c: char| !c.is_alphanumeric();
+        t.split_whitespace().map(|w| w.trim_matches(end).to_lowercase()).filter(|w| !w.is_empty()).collect()
+    };
+    let (a, b) = (words(a), words(b));
+    let both: Vec<&String> = a.intersection(&b).collect();
+    let file = |w: &str| {
+        let p = Path::new(w);
+        let short =
+            |e: &std::ffi::OsStr| e.len() <= 5 && e.to_string_lossy().starts_with(char::is_alphabetic);
+        p.extension().is_some_and(short) && !crate::tools::is_prose(p)
+    };
+    let all = a.union(&b).count();
+    a == b || both.iter().any(|w| file(w)) || all >= 6 && both.len() * 10 >= all * 6
+}
+
 /// A task may name files by their full path. An agent must find them in its own copy.
 fn moved(task: &str, from: &Path, to: &Path) -> String {
     let (from, to) = (from.display().to_string(), to.display().to_string());
@@ -618,6 +638,19 @@ impl Ui for Combining {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tasks_that_may_be_the_same_job() {
+        assert!(alike("Fix the login.", "fix the login"));
+        assert!(alike("Write tests for src/login.py", "Clean up the errors in `src/login.py`."));
+        assert!(alike(
+            "Add a dark theme to the settings page of the app",
+            "Add a dark theme to the settings page and the app"
+        ));
+        assert!(!alike("Write tests for src/login.py", "Write tests for src/search.py"));
+        assert!(!alike("Build the page, see README.md", "Write the server, see README.md"));
+        assert!(!alike("left job", "right job"));
+    }
 
     #[test]
     fn an_edit_in_the_same_second_is_in_the_snapshot() {

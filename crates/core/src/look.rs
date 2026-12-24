@@ -21,6 +21,17 @@ const STEPS: usize = 25;
 pub(crate) struct Look {
     files: Vec<(String, Vec<u8>)>,
     command: String,
+    /// Each test and what it rests on.
+    reasons: Vec<(String, Reason)>,
+}
+
+/// What a test rests on. Both kinds can be checked without asking a model.
+#[derive(Clone, Debug, PartialEq)]
+enum Reason {
+    /// These words are in the request.
+    Asked(String),
+    /// The test passes on the code as it was.
+    Worked,
 }
 
 /// A file as it was before the work: `None` if it did not exist.
@@ -79,7 +90,7 @@ impl Looker<'_> {
         let dir = place.add("look", now)?;
         let mut a = self.agent(&dir, "")?;
         let ask = format!(
-            "A developer asked for this:\n<request>\n{}\n</request>\n\nSomebody made this change for it. It is already in your folder:\n<change>\n{}\n</change>\n\nFind out whether the change really does what was asked. Think about what would show that it is wrong: a case that was forgotten, an edge of the input, something that worked before and is broken now. Then write 2 to 5 small tests for the likeliest mistakes, in one or two NEW test files, with the test tool and in the style of this project.\n- Test only what the request says, or what clearly worked before. Do not test details that the request leaves open, such as exact wording or names it does not give.\n- Do not change any file that exists, and do not fix anything.\n- Run your tests. Correct mistakes in the tests themselves. A test that fails because the change is wrong is what you are looking for: leave it failing.\n- Your last line must be `Run: ` and the command that runs only your new files.",
+            "A developer asked for this:\n<request>\n{}\n</request>\n\nSomebody made this change for it. It is already in your folder:\n<change>\n{}\n</change>\n\nFind out whether the change really does what was asked. Think about what would show that it is wrong: a case that was forgotten, an edge of the input, something that worked before and is broken now. Then write 2 to 5 small tests for the likeliest mistakes, in one or two NEW test files, with the test tool and in the style of this project.\n- Test only what the request says, or what clearly worked before. Do not test details that the request leaves open, such as exact wording or names it does not give.\n- Do not change any file that exists, and do not fix anything.\n- Every test needs a reason. If you cannot quote the request for it, and it does not protect something that worked before, do not write it.\n- Run your tests. Correct mistakes in the tests themselves. A test that fails because the change is wrong is what you are looking for: leave it failing.\n- End your answer with one line for each test: `Why test_name: \"words copied exactly from the request\"`, or `Why test_name: worked before`. A failing test without a true reason is ignored.\n- After those lines, your last line must be `Run: ` and the command that runs only your new files.",
             one_line(&self.lead.request, 6000),
             middle_cut(change, 40_000)
         );
@@ -100,9 +111,10 @@ impl Looker<'_> {
                 files.push((f.to_string(), fs::read(&full).map_err(|e| e.to_string())?));
             }
         }
+        let reasons = said.as_deref().map(|s| reasons_in(s, &self.lead.request)).unwrap_or_default();
         let good = |c: &String| safety::classify(c, &dir) == safety::Verdict::Allow;
         Ok(match command.filter(good) {
-            Some(command) if (1..=5).contains(&files.len()) => Some(Look { files, command }),
+            Some(command) if (1..=5).contains(&files.len()) => Some(Look { files, command, reasons }),
             _ => None,
         })
     }
@@ -145,13 +157,29 @@ impl Looker<'_> {
                 true => "new tests pass, but they also pass on the code as it was".into(),
             }));
         }
-        let broke: Vec<String> = new
-            .failed
+        // Only a test that rests on something may send the work back.
+        let readable = before.ok || !before.failed.is_empty();
+        let rests = |f: &String| match look.reason(f) {
+            Some(Reason::Asked(_)) => true,
+            Some(Reason::Worked) => readable && !before.failed.contains(f),
+            None => false,
+        };
+        let failed: Vec<String> = new.failed.iter().filter(|f| rests(f)).cloned().collect();
+        if failed.is_empty() {
+            return Ok(Seen::Nothing(format!(
+                "{} fails, but nothing in your request asks for it",
+                some(&new.failed)
+            )));
+        }
+        let why: String = failed
             .iter()
-            .filter(|_| before.ok || !before.failed.is_empty())
-            .filter(|f| !before.failed.contains(f))
-            .cloned()
+            .map(|f| match look.reason(f) {
+                Some(Reason::Asked(q)) => format!("- {f}: the request says \"{q}\"\n"),
+                _ => format!("- {f}: it worked before the change\n"),
+            })
             .collect();
+        let broke: Vec<String> =
+            failed.iter().filter(|_| readable).filter(|f| !before.failed.contains(f)).cloned().collect();
         let files: String = look
             .files
             .iter()
@@ -167,14 +195,50 @@ impl Looker<'_> {
             ),
         };
         Ok(Seen::Bad(
-            new.failed.clone(),
+            failed.clone(),
             format!(
-                "(Second look, not written by the user.) The project's check passes, but somebody who knows only the request and the change wrote tests for it, and these fail: {}.\n{note}\n{files}\nTheir output:\n{}\n\nIf a test shows a real mistake, fix the code. If a test asks for something the user did not ask for, change nothing and say why in one line. The test files are not in the project; do not add them.",
-                some(&new.failed),
+                "(Second look, not written by the user.) The project's check passes, but somebody who knows only the request and the change wrote tests for it, and these fail: {}.\n\nWhat they rest on:\n{why}{note}\n{files}\nTheir output:\n{}\n\nIf a test shows a real mistake, fix the code. If a test asks for something the user did not ask for, change nothing and say why in one line. The test files are not in the project; do not add them.",
+                some(&failed),
                 middle_cut(&new.text, 6_000)
             ),
         ))
     }
+}
+
+impl Look {
+    /// What a failed test rests on. Test tools add the file or the class to its name.
+    fn reason(&self, failed: &str) -> Option<&Reason> {
+        let words = |s: &str| -> Vec<String> {
+            s.split(|c: char| !c.is_alphanumeric() && c != '_').map(String::from).collect()
+        };
+        let of = |name: &str| words(failed).windows(words(name).len()).any(|w| w == words(name));
+        self.reasons.iter().find(|(name, _)| of(name)).map(|(_, r)| r)
+    }
+}
+
+/// The reasons after `Why`. A quote counts only if the request really has it.
+fn reasons_in(said: &str, request: &str) -> Vec<(String, Reason)> {
+    // Case, line breaks and quotation marks may differ.
+    let plain = |s: &str| {
+        let s: String = s.chars().map(|c| if c.is_alphanumeric() { c } else { ' ' }).collect();
+        s.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    let request = format!(" {} ", plain(request));
+    let reason = |l: &str| {
+        let l = l.trim().trim_start_matches(['*', '-', '`', ' ']).strip_prefix("Why ")?;
+        let (name, why) = l.split_once(": ")?;
+        let name = name.trim_matches(['*', '`', ' ']);
+        let why = why.trim().trim_matches(['*', '`', '"', '\u{201c}', '\u{201d}', ' ']);
+        let quote = plain(why);
+        let reason = match quote.as_str() {
+            "worked before" => Reason::Worked,
+            // One word is no reason.
+            q if q.contains(' ') && request.contains(&format!(" {q} ")) => Reason::Asked(one_line(why, 200)),
+            _ => return None,
+        };
+        name.chars().any(char::is_alphanumeric).then(|| (name.to_string(), reason))
+    };
+    said.lines().filter_map(reason).collect()
 }
 
 /// The command in the last line that begins with `Run:`.
@@ -194,5 +258,21 @@ mod tests {
         assert_eq!(c("Two tests.\n\nRun: `pytest -q test_new.py`").unwrap(), "pytest -q test_new.py");
         assert_eq!(c("**Run:** `go test ./a`\n").unwrap(), "go test ./a");
         assert_eq!((c("I ran it."), c("Run:")), (None, None));
+    }
+
+    #[test]
+    fn a_reason_must_be_true() {
+        use super::{Look, Reason, reasons_in};
+        let request = "Sort the list by date.\nEmpty lists\nmust stay empty.";
+        let said = "Why test_empty: \"empty lists must stay empty\"\n- `Why test_old: worked before`\nWhy test_nan: \"numbers may be NaN\"\nWhy test_word: \"date\"\nRun: `pytest -q`";
+        let reasons = reasons_in(said, request);
+        assert_eq!(reasons.len(), 2, "{reasons:?}");
+        let look = Look { files: vec![], command: String::new(), reasons };
+        assert_eq!(
+            look.reason("tests/test_a.py::T::test_empty"),
+            Some(&Reason::Asked("empty lists must stay empty".into()))
+        );
+        assert_eq!(look.reason("test_old (t.T.test_old)"), Some(&Reason::Worked));
+        assert!(look.reason("test_empty_more").is_none() && look.reason("test_nan").is_none());
     }
 }
