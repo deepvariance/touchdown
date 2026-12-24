@@ -42,6 +42,8 @@ fn a_new_project_cannot_start_programs_until_trusted() {
                     ("skill".into(), json!({"name": "deploy", "arguments": "prod"})),
                 ],
             ),
+            // The server says that its tool only reads. The second model is asked all the same.
+            Reply::text("{\"allow\": true}"),
             Reply::text("ok"),
         ],
     );
@@ -196,7 +198,11 @@ fn tool_servers_at_an_address_new_protocol() {
     });
     let b = Bed::script(
         &[("a.txt", "x")],
-        vec![Reply::call("mcp__far__get", json!({"place": "Málaga"})), Reply::text("ok")],
+        vec![
+            Reply::call("mcp__far__get", json!({"place": "Málaga"})),
+            Reply::text("{\"allow\": true}"),
+            Reply::text("ok"),
+        ],
     );
     use_server(&b, &url);
     let mut a = b.agent();
@@ -238,7 +244,10 @@ fn tool_servers_at_an_address_old_protocol() {
         };
         ("application/json".into(), json!({"jsonrpc": "2.0", "id": m["id"], "result": result}).to_string())
     });
-    let b = Bed::script(&[("a.txt", "x")], vec![Reply::call("mcp__far__get", json!({})), Reply::text("ok")]);
+    let b = Bed::script(
+        &[("a.txt", "x")],
+        vec![Reply::call("mcp__far__get", json!({})), Reply::text("{\"allow\": true}"), Reply::text("ok")],
+    );
     use_server(&b, &url);
     let mut a = b.agent();
     a.turn("weather").unwrap();

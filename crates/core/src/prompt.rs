@@ -31,6 +31,8 @@ pub(crate) struct Parts<'a> {
     pub sandbox: bool,
     pub media: bool,
     pub crew: bool,
+    /// The user accepted the project's own instructions.
+    pub trusted: bool,
 }
 
 /// Built once per session and never changed, so providers can cache it.
@@ -55,10 +57,10 @@ pub(crate) fn system(p: &Parts) -> String {
         None => "No check command was found. Verify your work by running it.\n".into(),
     };
     if p.sandbox {
-        s += "Shell commands run in a sandbox: they can write only inside the project and temporary folders, and have no internet unless you set network to true.\n";
+        s += "Shell commands run in a sandbox: they can write only inside the project and temporary folders, and have no internet unless you set network to true. The project's .git folder is read-only, except for calls that run nothing but git.\n";
     }
     let mut room = 24_000;
-    for name in ["AGENTS.md", "CLAUDE.md"] {
+    for name in crate::trust::INSTRUCTIONS.iter().filter(|_| p.trusted) {
         let Ok(text) = fs::read_to_string(p.root.join(name)) else { continue };
         let part = crate::text::head(text.trim(), room);
         if part.is_empty() || s.contains(part) {

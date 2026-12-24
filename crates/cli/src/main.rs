@@ -14,9 +14,10 @@ use std::sync::Arc;
 use touchdown_brain::Brain;
 use touchdown_core::bench::{self, Runner};
 use touchdown_core::session::Session;
-use touchdown_core::trust::{Trust, project_extras};
+use touchdown_core::trust::{Trust, fingerprint_text, open_check, project_extras};
 use touchdown_core::{
-    Agent, Config, Home, Mode, Options, Outcome, Router, Ui, config, fetch, parallel, plugins, skills,
+    Agent, Config, Home, Mode, Options, Outcome, Router, Ui, config, fetch, parallel, plugins, sandbox,
+    skills,
 };
 use touchdown_models::catalog::dollars;
 use touchdown_models::media::{MediaRequest, estimate, frame};
@@ -55,7 +56,7 @@ Extend
   touchdown skills add <link>    add one: a GitHub link, owner/repo, or a line with npx skills add
   touchdown skills remove <name>
   touchdown mcp                  list tool servers
-  touchdown trust | untrust      let this project's own tools, hooks and skills run
+  touchdown trust | untrust      let this project's own instructions, tools, hooks and skills count
 
 More
   touchdown brain [forget]       what is remembered about this project
@@ -187,6 +188,7 @@ fn start(raw: Vec<String>) -> Res {
             let c = touchdown_core::checkpoint::Checkpoints::open(&root, &folder).ok_or("Undo needs git.")?;
             let (title, files) = c.undo()?;
             println!("Undid \"{}\": {}", clean(&title), files.join(", "));
+            println!("{}", dim("Files that git ignores are not covered."));
             ok()
         }
         "parallel" => run_parallel(router, &dir, &a.words),
@@ -251,19 +253,46 @@ fn start(raw: Vec<String>) -> Res {
         }
         "trust" | "untrust" => {
             let root = config::project_root(&dir)?;
-            let Some(x) = project_extras(&root) else {
-                println!("This project brings no tools, hooks or skills of its own.");
-                return ok();
+            let trust = Trust(&home);
+            // Without a sandbox, running the project's tests needs a yes as well.
+            let check = match a.get("check") {
+                Some(c) => Some(c.to_string()),
+                None => {
+                    let b = Brain::open(&root, &home.0).map_err(|e| e.to_string())?;
+                    let set = std::fs::read_to_string(b.dir().join("check")).ok();
+                    set.or_else(|| touchdown_brain::check_command(&root))
+                }
             };
+            let check =
+                check.map(|c| c.trim().to_string()).filter(|c| !c.is_empty() && !sandbox::available());
+            let mut wants: Vec<(String, String)> = vec![];
+            let mut list = vec![];
+            if let Some(x) = project_extras(&root) {
+                wants.push((x.name, x.print));
+                list = x.summary;
+            }
+            if let Some(c) = check {
+                wants.push((open_check(&root), fingerprint_text(&c)));
+                list.push(format!("run the check `{c}` without a sandbox, so nothing contains it"));
+            }
             if command == "untrust" {
-                Trust(&home).set(&x.name, None)?;
-                println!("This project's own tools, hooks and skills are off.");
+                trust.set(&open_check(&root), None)?;
+                for (name, _) in &wants {
+                    trust.set(name, None)?;
+                }
+                println!("This project's own instructions, tools, hooks and skills are off.");
+                return ok();
+            }
+            if wants.is_empty() {
+                println!("This project brings no instructions, tools, hooks or skills of its own.");
                 return ok();
             }
             println!("This project wants to:");
-            x.summary.iter().for_each(|s| println!("  - {}", clean(s)));
+            list.iter().for_each(|s| println!("  - {}", clean(s)));
             if setup::yes("Allow this?", false) {
-                Trust(&home).set(&x.name, Some(&x.print))?;
+                for (name, print) in &wants {
+                    trust.set(name, Some(print))?;
+                }
                 println!("Trusted. You will be asked again if any of it changes.");
             }
             ok()

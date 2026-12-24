@@ -132,7 +132,7 @@ impl Hooks {
 
     fn one(&self, h: &Hook, input: &str, cancel: &Cancel) -> crate::Result<Value> {
         let mut cmd = if h.boxed {
-            sandbox::wrap(&h.argv, &Limits::project(&self.root, false))
+            sandbox::wrap(&h.argv, &Limits::project(&self.root, false, false))
                 .filter(|_| sandbox::available())
                 .ok_or("a project's hooks need a sandbox, and this computer has none")?
         } else {

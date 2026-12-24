@@ -9,8 +9,8 @@ use crate::router::{Level, Router, Target};
 use crate::rules::Rules;
 use crate::session::{Point, Session, close_open_calls};
 use crate::text::{head, one_line, some};
-use crate::tools::{Setup, Tools};
-use crate::trust::{Trust, project_extras};
+use crate::tools::{Setup, Tools, from_outside};
+use crate::trust::{INSTRUCTIONS, Trust, extras_of};
 use crate::ui::{Event, Status, Ui};
 use crate::{Result, mcp, plugins, prompt, sandbox, skills};
 use serde_json::json;
@@ -36,6 +36,10 @@ pub struct Options {
     pub brief: bool,
     /// Tool servers on top of the user's own, for example from an editor.
     pub servers: Vec<mcp::ServerConfig>,
+    /// Set for work in a copy of the project: the user's own folder, whose answers about trust count.
+    pub base: Option<PathBuf>,
+    /// Whether commands can run in a sandbox. Changed only in tests.
+    pub sandbox: bool,
     /// Set for a helper: what it takes over from the agent that started it.
     pub from: Option<Lead>,
 }
@@ -64,6 +68,8 @@ impl Options {
             save: true,
             brief: true,
             servers: vec![],
+            base: None,
+            sandbox: sandbox::available(),
             from: None,
         }
     }
@@ -132,10 +138,20 @@ impl Agent {
         brain.refresh().map_err(|e| format!("could not read the project: {e}"))?;
 
         // A project's own programs and skills stay off until the user accepts them.
+        let base = o.base.clone().unwrap_or_else(|| root.clone());
         let trusted = match &o.from {
             Some(l) => l.trusted,
-            None => project_extras(&root).is_none_or(|x| Trust(&home).has(&x.name, &x.print)),
+            None => extras_of(&root, &base).is_none_or(|x| Trust(&home).has(&x.name, &x.print)),
         };
+        if !trusted && o.from.is_none() {
+            let own: Vec<&str> = INSTRUCTIONS.iter().filter(|f| root.join(f).is_file()).copied().collect();
+            if !own.is_empty() {
+                ui.event(Event::Notice(format!(
+                    "Not using {}, because you have not accepted this project. Run `touchdown trust` to see what it wants.",
+                    own.join(" and ")
+                )));
+            }
+        }
         let plugins = plugins::installed(&home);
         for p in plugins.iter().filter(|p| !p.accepted) {
             ui.event(Event::Notice(format!(
@@ -178,9 +194,10 @@ impl Agent {
             brief: &brief,
             check: check.as_deref(),
             skills: &skills,
-            sandbox: sandbox::available(),
+            sandbox: o.sandbox,
             media,
             crew,
+            trusted,
         }));
         let (session, system, history) = match &o.resume {
             Some(id) => Session::open(brain.dir(), id)?,
@@ -197,9 +214,17 @@ impl Agent {
         let asked = Session::points(brain.dir(), &session.id).into_iter().map(|p| p.text).collect();
         let hooks = Hooks { list: hook_list, session: session.id.clone().into(), root: root.clone() };
         let undo_folder = home.path("undo").join(crate::trust::fingerprint_text(&root.to_string_lossy()));
+        // A helper's copy is thrown away, so there is nothing to undo in it.
+        let undo = o.from.is_none().then(|| Checkpoints::open(&root, &undo_folder).map(Arc::new));
+        if matches!(undo, Some(None)) {
+            ui.event(Event::Notice("Undo is off, because git is not installed.".into()));
+        }
+        let outside = history.iter().any(|m| matches!(m, Message::Tool { name, .. } if from_outside(name)));
         let tools = Tools::new(Setup {
-            // A helper's copy is thrown away, so there is nothing to undo in it.
-            undo: o.from.is_none().then(|| Checkpoints::open(&root, &undo_folder).map(Arc::new)).flatten(),
+            undo: undo.flatten(),
+            base,
+            boxed: o.sandbox,
+            outside,
             root,
             brain,
             router: router.clone(),
@@ -281,6 +306,7 @@ impl Agent {
         self.session = Session::create(self.tools.brain.lock().unwrap().dir(), &self.system)?;
         *self.tools.hooks.session.lock().unwrap() = self.session.id.clone();
         self.history.clear();
+        self.tools.outside.store(false, Ordering::Relaxed);
         self.asked.clear();
         self.context_used = 0;
         Ok(())
@@ -318,7 +344,7 @@ impl Agent {
         self.push(Message::user(format!(
             "(The user undid the changes from \"{title}\". These files are back to how they were: {list})"
         )));
-        Ok(format!("Undid \"{title}\": {list}"))
+        Ok(format!("Undid \"{title}\": {list}. Files that git ignores are not covered."))
     }
 
     pub fn status(&self) -> Status {

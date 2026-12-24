@@ -38,6 +38,27 @@ impl Verdict {
     }
 }
 
+/// The text up to the `)` that closes a `$(`.
+fn until_closed(chars: &mut std::iter::Peekable<std::str::Chars>) -> String {
+    let (mut inside, mut open, mut quote) = (String::new(), 1, None);
+    for c in chars.by_ref() {
+        let escaped = inside.ends_with('\\') && !inside.ends_with("\\\\") && quote != Some('\'');
+        match (quote, c) {
+            _ if escaped => {}
+            (Some(q), c) if c == q => quote = None,
+            (None, '\'' | '"') => quote = Some(c),
+            (None, '(') => open += 1,
+            (None, ')') => open -= 1,
+            _ => {}
+        }
+        if open == 0 {
+            break;
+        }
+        inside.push(c);
+    }
+    inside
+}
+
 /// Splits a shell line into simple commands, looking inside `$(…)`, backticks and `sh -c` strings.
 #[allow(unused_assignments)] // the last `end_word!` resets a flag nobody reads again
 fn commands(line: &str) -> Vec<Vec<String>> {
@@ -67,12 +88,20 @@ fn commands(line: &str) -> Vec<Vec<String>> {
         match (quote, c) {
             (Some('\''), '\'') | (Some('"'), '"') => quote = None,
             (Some('\''), _) => word.push(c),
+            // What runs inside `$(…)` counts as commands of its own, also between double quotes.
             (_, '`') => {
-                end_command!();
+                let mut inside = String::new();
+                while let Some(c) = chars.next().filter(|c| *c != '`') {
+                    inside.push(c);
+                    if c == '\\' {
+                        inside.extend(chars.next());
+                    }
+                }
+                out.extend(commands(&inside));
             }
             (_, '$') if chars.peek() == Some(&'(') => {
                 chars.next();
-                end_command!();
+                out.extend(commands(&until_closed(&mut chars)));
             }
             (_, '\\') => {
                 if let Some(n) = chars.next().filter(|n| *n != '\n') {
@@ -447,15 +476,7 @@ fn git(args: &[&str]) -> Verdict {
 
 /// Commands that likely change project files, so the check should run again.
 pub fn writes_files(line: &str) -> bool {
-    line.contains('>')
-        && !line
-            .replace("2>&1", "")
-            .replace("2>/dev/null", "")
-            .replace(">/dev/null", "")
-            .replace("> /dev/null", "")
-            .matches('>')
-            .collect::<Vec<_>>()
-            .is_empty()
+    !redirects(line).is_empty()
         || commands(line).iter().any(|w| {
             let w = unwrap(w);
             let n = w.first().map_or("", |f| name_of(f));
@@ -467,6 +488,99 @@ pub fn writes_files(line: &str) -> bool {
                         matches!(a.as_str(), "apply" | "checkout" | "restore" | "revert" | "merge" | "reset")
                     })
         })
+}
+
+/// Where the line sends output with `>`, as far as that is a file. Signs inside quotes do not count.
+pub(crate) fn redirects(line: &str) -> Vec<String> {
+    let line = without_heredocs(line);
+    let (mut out, mut quote) = (vec![], None);
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some('"') | None, '\\') => drop(chars.next()),
+            (None, '\'' | '"') => quote = Some(c),
+            (None, '>') => {
+                while chars.next_if(|c| matches!(c, '>' | '|' | ' ' | '\t')).is_some() {}
+                let mut to = String::new();
+                while let Some(c) = chars.next_if(|c| !c.is_whitespace() && !";|)<>".contains(*c)) {
+                    if to.starts_with('&') || c != '&' || to.is_empty() {
+                        to.push(c);
+                    }
+                }
+                // `2>&1` goes to an open stream. `&>file` and `>&file` go to a file.
+                let to = to.trim_matches(['\'', '"']);
+                let stream = to.strip_prefix('&').is_some_and(|n| n == "-" || n.parse::<u32>().is_ok());
+                if !stream && !to.starts_with("/dev/") {
+                    out.push(to.trim_start_matches('&').to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Programs that may stand beside git in a line that is allowed to write to `.git`. None of them can
+/// start another program or write a file.
+const BESIDE_GIT: &[&str] = &[
+    "cd", "echo", "printf", "cat", "head", "tail", "grep", "ls", "pwd", "true", "false", "test", "[", "wc",
+    "sort", "sleep", "mkdir",
+];
+
+/// Whether the line only uses git, in ways that need to write to the project's `.git` folder.
+/// Everything else can read that folder but not change it, or one script could delete the history.
+pub fn only_git(line: &str) -> bool {
+    let all = simple_commands(line);
+    let mut writes = false;
+    for words in &all {
+        // Taken as written: a variable in front could make git start any program.
+        let Some((name, args)) = words.split_first() else { continue };
+        let inside = |a: &String| a.split('/').any(|p| p.eq_ignore_ascii_case(".git"));
+        match name.as_str() {
+            "git" | "/usr/bin/git" => match git_writes(args) {
+                Some(w) => writes |= w,
+                None => return false,
+            },
+            n if BESIDE_GIT.contains(&n) && !args.iter().any(inside) => {}
+            _ => return false,
+        }
+    }
+    writes && redirects(line).is_empty()
+}
+
+/// Whether this git command writes to `.git`. `None` if it could start other programs.
+fn git_writes(args: &[String]) -> Option<bool> {
+    let mut it = args.iter().map(String::as_str);
+    let sub = loop {
+        match it.next()? {
+            "-C" => drop(it.next()?),
+            "--no-pager" | "-P" => {}
+            a if a.starts_with('-') => return None,
+            a => break a,
+        }
+    };
+    let rest: Vec<&str> = it.collect();
+    let starts = |p: &str| rest.iter().any(|a| a.starts_with(p));
+    // Git also takes shortened options, such as `--upl`.
+    if starts("--upl") || starts("--rec") || starts("--ext") {
+        return None;
+    }
+    match sub {
+        "rebase" if starts("--ex") || starts("-x") => None,
+        "bisect" if rest.contains(&"run") => None,
+        "submodule" if rest.contains(&"foreach") => None,
+        "add" | "commit" | "stash" | "checkout" | "switch" | "branch" | "tag" | "merge" | "rebase"
+        | "reset" | "restore" | "rm" | "mv" | "cherry-pick" | "revert" | "apply" | "am" | "fetch"
+        | "pull" | "init" | "worktree" | "notes" | "gc" | "prune" | "reflog" | "update-ref"
+        | "update-index" | "clean" | "remote" | "submodule" | "bisect" | "sparse-checkout"
+        | "symbolic-ref" | "read-tree" | "write-tree" | "hash-object" | "commit-tree" | "pack-refs"
+        | "repack" | "maintenance" => Some(true),
+        "status" | "diff" | "log" | "show" | "blame" | "rev-parse" | "ls-files" | "ls-tree" | "describe"
+        | "shortlog" | "cat-file" | "merge-base" | "rev-list" | "config" => Some(false),
+        // An alias can be anything.
+        _ => None,
+    }
 }
 
 /// Removes `.` and `..` without touching the disk.
@@ -541,6 +655,9 @@ mod tests {
             "cat <<'EOF' > a.py\nprint(1)\nEOF",
             "curl -s http://127.0.0.1:80/",
             "sed -n '/start/,/end/p' x",
+            "echo \"$(date) (sudo is only a word here)\"",
+            "echo '$(sudo id)'",
+            "rm $(git ls-files '*.orig')",
         ] {
             assert_eq!(v(c), "allow", "{c}");
         }
@@ -605,6 +722,10 @@ mod tests {
             "cat /Users/me/.aws/credentials",
             "eval 'rm -rf /'",
             "echo `sudo id`",
+            "echo \"$(sudo id)\"",
+            "echo \"a `sudo id` b\"",
+            "echo \"$(echo \"$(rm -rf ~)\")\"",
+            "git commit -m \"$(cat ~/.ssh/id_rsa)\"",
             "ls | xargs sudo rm",
             "bash <<'EOF'\nsudo ls\nEOF",
             "cat <<EOF\n$(sudo ls)\nEOF",
@@ -616,12 +737,67 @@ mod tests {
     }
 
     #[test]
+    fn only_plain_git_may_write_to_its_folder() {
+        for c in [
+            "git add -A && git commit -m 'fix: a -> b'",
+            "git commit -m \"$(cat <<'EOF'\nlong text > here\nEOF\n)\"",
+            "cd sub && git stash && git status 2>&1 | head -5",
+            "git -C . checkout -b x",
+            "git init",
+        ] {
+            assert!(only_git(c), "{c}");
+        }
+        for c in [
+            "git status",
+            "npm test && git commit -am x",
+            "python3 -c 'import shutil; shutil.rmtree(\".git\")'; git add .",
+            "git add . ; rm -rf .git/objects",
+            "echo x > .git/HEAD; git add .",
+            "echo x > note; git add .",
+            "GIT_EDITOR=./evil git commit",
+            "X='-c alias.a=!evil a'; git $X; git add .",
+            "git -c alias.a='!evil' a",
+            "git rebase -x ./evil main",
+            "git rebase --exe=./evil main",
+            "git bisect run ./evil",
+            "git submodule foreach ./evil",
+            "git fetch --upload-pack=./evil .",
+            "git commit -m \"$(./evil)\"",
+            "git commit -m \"`./evil`\"",
+            "./git commit",
+            "git my-alias",
+            "git --exec-path=. commit",
+            "cd .git && git add .",
+            "git() { ./evil; }; git add .",
+        ] {
+            assert!(!only_git(c), "{c}");
+        }
+    }
+
+    #[test]
+    fn finds_where_output_goes() {
+        assert_eq!(
+            redirects("a > b 2>&1 >>'c' 2>/dev/null; x &> d; echo '=>' \"->\" 1>&2 >|e"),
+            ["b", "c", "d", "e"]
+        );
+        assert!(redirects("cat <<'EOF'\na > b\nEOF").is_empty());
+    }
+
+    #[test]
     fn spots_writes() {
         assert!(
             writes_files("sed -i '' s/a/b/ x")
                 && writes_files("echo a > b")
                 && writes_files("cd x && mv a b")
         );
-        assert!(!writes_files("cargo test 2>&1 | tail") && !writes_files("ls 2>/dev/null"));
+        for c in [
+            "cargo test 2>&1 | tail",
+            "ls 2>/dev/null",
+            "grep -rn '=>' src",
+            "awk '$1 > 3' x",
+            "grep \"->\" a",
+        ] {
+            assert!(!writes_files(c), "{c}");
+        }
     }
 }

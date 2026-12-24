@@ -436,7 +436,7 @@ pub fn run(
         home: &root,
         tasks: goals.iter().map(|g| (g.clone(), one_line(g, 70))).collect(),
         reach: goals.iter().map(|_| (Inbox::default(), cancel.part())).collect(),
-        options: &|_, dir| Options { save: false, ..Options::new(dir) },
+        options: &|_, dir| Options { save: false, base: Some(root.clone()), ..Options::new(dir) },
         // More would mostly wait for rate limits and the computer.
         most: 4,
         begin: &|_| {},
@@ -502,6 +502,7 @@ pub fn crew(c: Crew) -> Result<Report> {
             save: false,
             check: Some(if i < n { String::new() } else { c.check.into() }),
             from: Some(c.lead.clone()),
+            base: Some(c.root.into()),
             ..Options::new(dir)
         },
         most: n,

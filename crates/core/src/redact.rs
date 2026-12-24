@@ -73,7 +73,9 @@ impl Redactor {
         let shapes = SHAPES.get_or_init(|| {
             Regex::new(concat!(
                 r"(?-u:\b)(?:sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|AKIA[0-9A-Z]{16}|",
-                r"xox[abprs]-[A-Za-z0-9-]{20,}|AIza[0-9A-Za-z_-]{35}|tf_[A-Za-z0-9]{24,})|",
+                r"xox[abprs]-[A-Za-z0-9-]{20,}|AIza[0-9A-Za-z_-]{35}|tf_[A-Za-z0-9]{24,}|",
+                r"npm_[A-Za-z0-9]{36}|gl(?:pat|ptt|dt|rt|cbt|soat)-[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9]{30,}|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|",
+                r"whsec_[A-Za-z0-9+/]{24,}|pypi-[A-Za-z0-9_-]{50,}|SG\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{30,})|",
                 r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)"
             ))
             .expect("built-in pattern")
@@ -115,6 +117,19 @@ mod tests {
         let r = Redactor::new(&d, ["my-own-key-99".to_string()]);
         let t = r.clean("production abcd1234efgh my-own-key-99 sk-aaaaaaaaaaaaaaaaaaaaaaaa risk-free");
         assert_eq!(t, "production [hidden secret] [hidden secret] [hidden secret] risk-free");
+        for shape in [
+            format!("npm_{}", "a1".repeat(18)),
+            format!("glpat-{}", "a1".repeat(10)),
+            format!("hf_{}", "aB".repeat(17)),
+            format!("sk_live_{}", "a1".repeat(12)),
+        ] {
+            assert_eq!(r.clean(&format!("x {shape} y")), "x [hidden secret] y");
+        }
+        for word in
+            ["npm_config_cache", "hf_hub_download", "sk_test_helper", "global-variables-and-functions"]
+        {
+            assert_eq!(r.clean(word), word);
+        }
         assert!(is_secret_file(Path::new("a/.env.local")) && !is_secret_file(Path::new(".env.example")));
     }
 }

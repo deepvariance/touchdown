@@ -2531,6 +2531,10 @@ mod tests {
         fn until(&mut self, done: impl Fn(&App<Shared>) -> bool) {
             let end = Instant::now() + Duration::from_secs(10);
             while !done(&self.app) {
+                // On computers without a sandbox the check needs a yes first.
+                if self.app.asking.first().is_some_and(|a| a.q.title.ends_with("without a sandbox?")) {
+                    let _ = self.app.asking.remove(0).reply.send(Answer::Yes);
+                }
                 assert!(Instant::now() < end, "too slow:\n{}", self.see());
                 if let Ok(m) = self.rx.recv_timeout(Duration::from_millis(50)) {
                     self.app.handle(m);

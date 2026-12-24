@@ -64,6 +64,15 @@ impl Trust<'_> {
     }
 }
 
+/// The name under which the user allowed the project's check to run although nothing contains it.
+/// It goes with the text of the command.
+pub fn open_check(root: &Path) -> String {
+    format!("open-check:{}", root.display())
+}
+
+/// Files whose text goes into the agent's own instructions.
+pub const INSTRUCTIONS: &[&str] = &["AGENTS.md", "CLAUDE.md"];
+
 /// What a project would add to the agent, for the user to accept or not.
 pub struct ProjectExtras {
     pub name: String,
@@ -72,6 +81,11 @@ pub struct ProjectExtras {
 }
 
 pub fn project_extras(root: &Path) -> Option<ProjectExtras> {
+    extras_of(root, root)
+}
+
+/// The same for a copy of the project, under the name of the folder it was copied from.
+pub fn extras_of(root: &Path, base: &Path) -> Option<ProjectExtras> {
     let mut summary = vec![];
     for s in mcp::read(&root.join(".mcp.json")).unwrap_or_default() {
         summary.push(s.summary());
@@ -83,11 +97,14 @@ pub fn project_extras(root: &Path) -> Option<ProjectExtras> {
     for s in skills::in_project(root) {
         summary.push(format!("use the skill \"{}\"", s.name));
     }
+    for f in INSTRUCTIONS.iter().filter(|f| root.join(f).is_file()) {
+        summary.push(format!("give the agent the instructions in {f}"));
+    }
     if summary.is_empty() {
         return None;
     }
     let mut paths = vec![root.join(".mcp.json"), root.join(".touchdown")];
-    paths.extend(skills::PROJECT_FOLDERS.iter().map(|f| root.join(f)));
+    paths.extend(skills::PROJECT_FOLDERS.iter().chain(INSTRUCTIONS).map(|f| root.join(f)));
     let refs: Vec<&Path> = paths.iter().map(|p| p.as_path()).collect();
-    Some(ProjectExtras { name: format!("project:{}", root.display()), print: fingerprint(&refs), summary })
+    Some(ProjectExtras { name: format!("project:{}", base.display()), print: fingerprint(&refs), summary })
 }

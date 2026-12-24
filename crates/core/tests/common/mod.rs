@@ -9,12 +9,17 @@ use touchdown_core::{Agent, Answer, Config, Event, Home, Options, Question, Rout
 use touchdown_models::Cancel;
 use touchdown_models::fake::{Answer as Reply, Fake};
 
+pub const OPEN: &str = "Run the check without a sandbox?";
+
 /// Records what happens and answers questions from a script.
 #[derive(Default)]
 pub struct Watch {
     pub events: Mutex<Vec<Event>>,
     pub asked: Mutex<Vec<Question>>,
     pub answers: Mutex<Vec<Answer>>,
+    /// Says no when the check would run without a sandbox. Otherwise yes, so that the same scripts work
+    /// on computers without one.
+    pub boxed_only: std::sync::atomic::AtomicBool,
 }
 
 impl Ui for Watch {
@@ -22,6 +27,9 @@ impl Ui for Watch {
         self.events.lock().unwrap().push(e);
     }
     fn ask(&self, q: &Question) -> Answer {
+        if q.title.ends_with(OPEN) && !self.boxed_only.load(Ordering::SeqCst) {
+            return Answer::Yes;
+        }
         self.asked.lock().unwrap().push(q.clone());
         self.answers.lock().unwrap().pop().unwrap_or(Answer::No(None))
     }

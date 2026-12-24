@@ -157,7 +157,7 @@ pub fn run_one(home: &Home, config: &Config, task: &Path, runner: &Runner, cance
     restore_tests(&judge, &work).map_err(|e| e.to_string())?;
     let argv = ["/bin/sh".to_string(), "-c".into(), check.clone()];
     let mut cmd = match sandbox::available() {
-        true => sandbox::wrap(&argv, &sandbox::Limits::project(&work, false)).unwrap(),
+        true => sandbox::wrap(&argv, &sandbox::Limits::project(&work, false, false)).unwrap(),
         false => bash(&check, &work),
     };
     cmd.current_dir(&work).env("PYTHONDONTWRITEBYTECODE", "1");

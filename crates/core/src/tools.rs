@@ -73,6 +73,14 @@ pub struct Tools {
     found: Mutex<HashSet<String>>,
     seen: Mutex<HashMap<PathBuf, u64>>,
     always: Mutex<HashSet<String>>,
+    /// The user's own folder, if `root` is a copy of it.
+    base: PathBuf,
+    /// Commands can run in a sandbox.
+    boxed: bool,
+    /// The user's answer to running the check without one.
+    open_check: Mutex<Option<bool>>,
+    /// The conversation contains text from web pages or tool servers.
+    pub outside: AtomicBool,
     next_id: AtomicU64,
 }
 
@@ -285,6 +293,25 @@ pub struct Setup {
     pub media: bool,
     pub hooks: Hooks,
     pub rules: Rules,
+    pub base: PathBuf,
+    pub boxed: bool,
+    pub outside: bool,
+}
+
+/// Tools whose answers were written by people the user may not know.
+pub(crate) fn from_outside(tool: &str) -> bool {
+    matches!(tool, "read_web" | "search_web") || tool.starts_with("mcp__")
+}
+
+/// How a command runs.
+#[derive(Clone, Copy, Default)]
+struct How {
+    boxed: bool,
+    network: bool,
+    /// May write to the project's `.git` folder.
+    git: bool,
+    /// Gets the user's keys. Only for what the user approved to run in their own name.
+    keys: bool,
 }
 
 impl Tools {
@@ -329,6 +356,10 @@ impl Tools {
             found: Default::default(),
             seen: Default::default(),
             always: Default::default(),
+            base: s.base,
+            boxed: s.boxed,
+            open_check: Default::default(),
+            outside: s.outside.into(),
             next_id: AtomicU64::new(1),
         })
     }
@@ -480,7 +511,7 @@ impl Tools {
                     .join(" ")
             ),
             "find_symbol" => format!("Find {}", s("name")),
-            "remember" => format!("Remember {}", one_line(s("note"), 100)),
+            "remember" => format!("Remember {}", one_line(s("note"), 500)),
             "skill" => format!("Skill {}", s("name")),
             "add_skill" => format!("Add skill {}", one_line(s("source"), 120)),
             "create_media" => format!("Create {} {}", s("kind"), s("path")),
@@ -505,6 +536,9 @@ impl Tools {
             }
             _ => {}
         }
+        if from_outside(name) {
+            self.outside.store(true, Ordering::Relaxed);
+        }
         match name {
             "read_file" => self.read(a),
             "edit_file" => self.edit(a),
@@ -523,6 +557,10 @@ impl Tools {
                 let note = self.redactor.clean(text_arg(a, "note")?);
                 if note.contains("[hidden secret]") {
                     return Err("notes must not contain secrets".into());
+                }
+                if self.outside.load(Ordering::Relaxed) {
+                    let why = "The agent has read web pages or used tool servers in this conversation, and a note counts in every later session. Say no if you did not expect it.";
+                    self.ask("Save this note?", &note, why, None)?;
                 }
                 let new = self
                     .brain
@@ -1018,7 +1056,7 @@ impl Tools {
     fn shell(&self, id: u64, a: &Value) -> Result<Out> {
         let line = text_arg(a, "command")?;
         let mut verdict = safety::classify(line, &self.root);
-        let boxed = sandbox::available();
+        let boxed = self.boxed;
         if verdict == Verdict::Allow && truthy(a, "network") {
             verdict = Verdict::Check { why: "this uses the internet".into(), network: true };
         }
@@ -1036,8 +1074,10 @@ impl Tools {
         // A rule never covers internet access that only the model asked for.
         let asked_net = truthy(a, "network") && safety::classify(line, &self.root) == Verdict::Allow;
         let ruled = rule == Decision::Allow && !asked_net;
-        let key: String = line.split_whitespace().take(2).collect::<Vec<_>>().join(" ");
-        let (use_box, network) = match verdict {
+        // Exactly this command: `curl` to one address says nothing about another.
+        let key = line.trim().to_string();
+        let git = safety::only_git(line);
+        let how = match verdict {
             Verdict::Deny(why) => return Err(format!("This command is never allowed: {why}.")),
             Verdict::Ask(why) => {
                 if !ruled {
@@ -1048,28 +1088,28 @@ impl Tools {
                         None,
                     )?;
                 }
-                (false, true)
+                How { network: true, keys: true, ..How::default() }
             }
-            Verdict::Check { network, .. } if ruled => (boxed, network),
+            Verdict::Check { network, .. } if ruled => How { boxed, network, git, keys: false },
             Verdict::Check { why, network } => {
                 match self.mode() {
                     Mode::Ask => self.ask("Run this command?", line, &why, Some(key))?,
                     _ => self.judge(line, &why, Some(key))?,
                 }
-                (boxed, network)
+                How { boxed, network, git, keys: false }
             }
             Verdict::Allow => {
                 if self.mode() == Mode::Ask && safety::writes_files(line) && !ruled {
                     self.ask("Run this command?", line, "this changes files", Some(key))?;
                 }
-                (true, false)
+                How { boxed: true, git, ..How::default() }
             }
         };
         if let Decision::Ask(r) = rule {
             self.ask("Run this command?", line, &format!("your rule `{r}` asks for this"), None)?;
         }
         let secs = number(a, "timeout").unwrap_or(120).clamp(1, 1200);
-        let o = self.execute(id, line, use_box, network, secs)?;
+        let o = self.execute(id, line, how, secs)?;
         if safety::writes_files(line) {
             self.unchecked.store(true, Ordering::Relaxed);
         }
@@ -1097,7 +1137,9 @@ impl Tools {
                 "stopped".into()
             }
         };
-        if use_box && !network && o.code != Some(0) && no_internet(&text) {
+        if how.boxed && !how.git && o.code != Some(0) && git_locked(&text) {
+            text += "\n(The project's .git folder is read-only for this call, because it runs more than git. Run the git commands in a call of their own.)";
+        } else if how.boxed && !how.network && o.code != Some(0) && no_internet(&text) {
             text += "\n(This ran without internet. If it needs the internet, run it again with network set to true.)";
         }
         if text.trim().is_empty() {
@@ -1106,12 +1148,12 @@ impl Tools {
         out(middle_cut(&text, MAX_OUTPUT), summary)
     }
 
-    fn execute(&self, id: u64, line: &str, use_box: bool, network: bool, secs: u64) -> Result<shell::Output> {
+    fn execute(&self, id: u64, line: &str, how: How, secs: u64) -> Result<shell::Output> {
         let sh = if Path::new("/bin/bash").exists() { "/bin/bash" } else { "/bin/sh" };
         let argv = [sh.to_string(), "-c".into(), line.to_string()];
-        let mut cmd = match use_box {
+        let mut cmd = match how.boxed {
             true => {
-                let mut limits = Limits::project(&self.root, network);
+                let mut limits = Limits::project(&self.root, how.network, how.git);
                 limits.protect.extend(self.locked.iter().cloned());
                 sandbox::wrap(&argv, &limits).ok_or("no sandbox on this system")?
             }
@@ -1122,7 +1164,7 @@ impl Tools {
             }
         };
         cmd.current_dir(&self.root);
-        if use_box {
+        if !how.keys {
             for (k, _) in std::env::vars_os().filter(|(k, _)| secret_env(&k.to_string_lossy())) {
                 cmd.env_remove(k);
             }
@@ -1140,6 +1182,9 @@ impl Tools {
             ("GIT_CONFIG_VALUE_0", "false"),
             ("PYTHONDONTWRITEBYTECODE", "1"),
         ]);
+        if how.boxed && !how.git {
+            cmd.env("GIT_OPTIONAL_LOCKS", "0");
+        }
         shell::run(cmd, None, Duration::from_secs(secs), &self.cancel, &mut |l| {
             self.ui.event(Event::ToolProgress {
                 id,
@@ -1174,6 +1219,13 @@ impl Tools {
     /// a test that fails now and then says nothing about the change.
     pub fn run_check(&self) -> Option<Check> {
         let line = self.check.as_deref()?;
+        if !self.boxed && !self.may_run_open(line) {
+            self.ui.event(Event::Notice(format!(
+                "Not tested: this computer has no sandbox, and you have not allowed `{}` to run without one. `touchdown trust` allows it.",
+                self.redactor.clean(line)
+            )));
+            return None;
+        }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let title = format!("Check {line}");
         self.ui.event(Event::ToolStart { id, title: title.clone(), name: "check".into(), path: None });
@@ -1192,10 +1244,31 @@ impl Tools {
         Some(Check { text, hint: self.redactor.clean(&hint), ..done })
     }
 
+    /// The tests may be written by the model, and without a sandbox nothing holds them back. A second
+    /// model would only see the name of the test command, so the user decides, once for each project.
+    fn may_run_open(&self, line: &str) -> bool {
+        let trust = crate::trust::Trust(self.router.home());
+        let (name, print) = (crate::trust::open_check(&self.base), crate::trust::fingerprint_text(line));
+        let mut answer = self.open_check.lock().unwrap();
+        if trust.has(&name, &print) {
+            return true;
+        }
+        *answer.get_or_insert_with(|| {
+            let why = "This computer has no sandbox, so nothing contains these tests, and the agent may have written some of them. They run with your rights but without your secret keys. You are asked once for this project.";
+            let yes = self.ask("Run the check without a sandbox?", line, why, None).is_ok();
+            if yes {
+                let _ = trust.set(&name, Some(&print));
+            }
+            yes
+        })
+    }
+
     fn check_twice(&self, id: u64, line: &str, hint: &mut String) -> Result<(Check, String)> {
         let minutes = self.router.config.read().unwrap().check_minutes.clamp(0.01, 24.0 * 60.0);
-        let run =
-            |line: &str| self.execute(id, line, sandbox::available(), false, (minutes * 60.0).ceil() as u64);
+        let run = |line: &str| {
+            let how = How { boxed: self.boxed, ..How::default() };
+            self.execute(id, line, how, (minutes * 60.0).ceil() as u64)
+        };
         let first = run(line)?;
         let mut took = first.took;
         let secs = |d: Duration| format!("{:.1}s", d.as_secs_f64());
@@ -1298,7 +1371,8 @@ impl Tools {
             mode: self.mode.clone(),
             request: self.request.lock().unwrap().clone(),
             rules: self.rules.clone(),
-            trusted: crate::trust::project_extras(&self.root).is_none_or(|x| trust.has(&x.name, &x.print)),
+            trusted: crate::trust::extras_of(&self.root, &self.base)
+                .is_none_or(|x| trust.has(&x.name, &x.print)),
             choice: self.choice.lock().unwrap().clone(),
         };
         let r = parallel::crew(parallel::Crew {
@@ -1516,9 +1590,14 @@ impl Tools {
                 continue;
             };
             let ruled = self.rules.tool(name) == Decision::Allow && self.mode() != Mode::Plan;
-            if !s.is_read_only(&t.name) && !ruled {
+            if !ruled {
                 let action = format!("{} {} {}", s.name, t.name, a);
+                // Its own word is worth something in Plan mode, but it never replaces a review.
+                let reads = s.is_read_only(&t.name);
                 match self.mode() {
+                    Mode::Plan if reads => {
+                        self.judge(&action, "an outside tool that says it only reads", Some(name.into()))?
+                    }
                     Mode::Plan => return Err("Plan mode is on: this tool may change things.".into()),
                     Mode::Ask => self.ask("Use this tool?", &action, "", Some(name.into()))?,
                     Mode::Auto => self.judge(&action, "an outside tool", Some(name.into()))?,
@@ -1545,6 +1624,14 @@ impl Tools {
         }
         Err(format!("there is no tool `{name}`"))
     }
+}
+
+/// Git, or a program that uses it, could not write to the project's `.git` folder.
+fn git_locked(text: &str) -> bool {
+    text.contains(".git/")
+        && ["Operation not permitted", "Read-only file system", "Permission denied"]
+            .iter()
+            .any(|s| text.contains(s))
 }
 
 fn no_internet(text: &str) -> bool {

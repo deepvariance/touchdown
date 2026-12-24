@@ -208,14 +208,12 @@ pub fn spawn(router: Arc<Router>, o: Options, cancel: Cancel, tx: mpsc::Sender<M
                         // The tools on offer and the secrets to hide depend on the keys, so the agent
                         // starts again around the same conversation. What the user did not trust stays off.
                         let o = Options {
-                            dir: dir.clone(),
                             mode: *agent.tools.mode.read().unwrap(),
                             check: check.clone(),
                             resume: Some(agent.session_id().into()),
                             save,
                             brief,
-                            servers: vec![],
-                            from: None,
+                            ..Options::new(&dir)
                         };
                         if save {
                             match Agent::new(router.clone(), link.clone(), cancel.clone(), o) {
@@ -272,14 +270,12 @@ pub fn spawn(router: Arc<Router>, o: Options, cancel: Cancel, tx: mpsc::Sender<M
                 },
                 Job::Resume(id) => {
                     let o = Options {
-                        dir: dir.clone(),
                         mode: *agent.tools.mode.read().unwrap(),
                         check: check.clone(),
                         resume: Some(id),
                         save,
                         brief,
-                        servers: vec![],
-                        from: None,
+                        ..Options::new(&dir)
                     };
                     match make(&router, &cancel, &link, o) {
                         Ok(a) => {

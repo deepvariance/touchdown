@@ -4,6 +4,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## Unreleased
 
+Safety. Please update: some of these holes are in every earlier version.
+
+- A script could delete the project's git history from inside the sandbox. `.git` is now read-only, except for commands that run nothing but git
+- A script could reach Docker from inside the sandbox, and through it the whole computer. That door is closed, on Linux also the one to your desktop session
+- Without a sandbox, the project's check ran without a question and with your secret environment variables. You are now asked once for each project, and no ordinary command gets those variables
+- "Don't ask again" covered every command that starts with the same two words. It now covers exactly the one you saw
+- The fixed rules did not look into `"$(...)"`
+- `AGENTS.md` and `CLAUDE.md` count only after you accept the project, and again when they change. In scripts, run `touchdown trust` once
+- A tool server that calls its own tool "read only" no longer skips the review
+- Saving a note needs your yes after the agent has read web pages or used tool servers
+- More kinds of keys are recognised and hidden: npm, GitLab, Hugging Face, Stripe, PyPI and SendGrid
+- On Linux, `.env` files in parts of the project are hidden too, not only the one at the top
+- Searching for `=>` or `->` no longer counts as changing a file
+
 ## 0.3.1 - 2026-12-23
 
 - Flaky tests are found before the model hears of them. A test that fails is run again, and if the whole check then passes, Touchdown names it as flaky and spends nothing on it
