@@ -31,7 +31,7 @@ description: Write release notes from the git history
 Read `git log` since the last tag. Group changes by what users notice. …
 ```
 
-The agent loads a skill when it fits the task. You can also call it by name: `/release-notes 1.4`.
+The agent loads a skill when it fits the task. You can also call it by name: `/release-notes 1.4`. A skill with `disable-model-invocation: true` at its top runs only when you call it.
 
 ## Tool servers (MCP)
 
@@ -52,8 +52,6 @@ The agent loads a skill when it fits the task. You can also call it by name: `/r
 A server is either a program on your computer or a web address. `${NAME}` is filled in from your environment and `${NAME:-text}` has a fallback, so keys stay out of the file. Both the 2026-07-28 version of the protocol and the older 2025-06-18 one work. `touchdown mcp` lists your servers.
 
 Tool servers run outside the sandbox, so add only ones you trust.
-
-A skill with `disable-model-invocation: true` at its top runs only when you call it by name.
 
 A project's own servers, hooks and skills stay off until you accept them, and any later change asks again.
 

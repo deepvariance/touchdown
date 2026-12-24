@@ -80,6 +80,8 @@ Press `Esc` twice, or type `/rewind`, and choose an earlier message. You can tak
 
 `/continue` goes on after a stop, an error or a provider's limit, without a new message. You can switch with `/model` first. Touchdown never goes on by itself.
 
+`/effort` sets how long the model thinks before it acts: `auto`, `low`, `medium` or `high`. With `auto`, the model does as it does by itself, and thinks longer once the check has failed or the work goes in circles.
+
 `/btw` asks a question on the side, also while the agent works. The answer does not become part of the task.
 
 ## Scripts
@@ -196,6 +198,7 @@ mode = "auto"          # auto, ask or plan
 spend_limit_usd = 5.0  # per session
 max_fix_rounds = 8     # how often a failing check is retried
 check_minutes = 15     # the check is stopped after this time
+effort = "auto"        # how long the model thinks: auto, low, medium or high
 theme = "dark"         # dark or light; left out, the terminal is asked
 panel = false          # hides the panel with tests and changed files
 

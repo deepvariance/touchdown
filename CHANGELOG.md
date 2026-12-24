@@ -34,6 +34,7 @@ Faster and cheaper.
 - `cargo test` counts as the check when the check is `cargo test -q`, so it does not run again
 - When the check is slow, the closest tests run first. The whole check always has the last word
 - `/effort` sets how long the model thinks. By default it thinks harder once the check has failed
+- When the agent goes in circles, Touchdown notices, tells the model to step back, and lets it think longer
 - Better use of the cache at Anthropic, OpenAI and OpenRouter. `touchdown stats` says when a cache was lost, and why
 - DeepSeek's own API refused requests after the model had been thinking. Fixed
 
@@ -47,7 +48,7 @@ More to trust.
 - Skills with `disable-model-invocation: true` run only when you call them
 - A program that a command left running in the background is always stopped
 - Agents that work side by side could start from an old version of a file that was edited in the same second as the last git command. Fixed
-- Projects that measure coverage with `nyc` (version 14 or newer) can run their tests in the sandbox
+- Projects that measure coverage with a recent `nyc` can run their tests in the sandbox
 - [Five promises](docs/promises.md), each with a test, and a [guide for Windows with WSL](docs/windows.md)
 
 ## 0.3.1 - 2026-12-23
