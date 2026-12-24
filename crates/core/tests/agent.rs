@@ -1100,3 +1100,24 @@ fn some_skills_wait_for_the_user() {
     a.turn("Use the skill `deploy`. ").unwrap();
     assert!(b.tool_results()[1].contains("Push the button"));
 }
+
+#[test]
+fn the_coverage_tool_nyc_has_a_place_to_write() {
+    if !touchdown_core::sandbox::available() {
+        return;
+    }
+    let line = r#"d="$SPAWN_WRAP_SHIM_ROOT/.td-shim-$$" && mkdir "$d" && rmdir "$d" && echo made it"#;
+    let b = Bed::script(
+        &calc(),
+        vec![
+            Reply::Calls(String::new(), vec![("shell".into(), json!({"command": line}))]),
+            Reply::text("ok"),
+        ],
+    );
+    b.agent().turn("look").unwrap();
+    assert!(
+        b.tool_results()[0].trim_end().ends_with("\nmade it") || b.tool_results()[0].trim() == "made it",
+        "{:?}",
+        b.tool_results()
+    );
+}

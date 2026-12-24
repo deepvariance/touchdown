@@ -102,9 +102,17 @@ impl Place {
     /// The user's branch and index stay as they are.
     pub(crate) fn snapshot(&self) -> Result<String> {
         let index = self.base.join("index");
-        // Starting from the user's index saves reading every file again.
-        let _ =
-            std::fs::copy(self.root.join(git(&self.root, &["rev-parse", "--git-path", "index"])?), &index);
+        // Starting from the user's index saves reading every file again. The copy keeps its time: git
+        // reads a file again if it is not older than the index, and would else miss an edit of the same
+        // length in the same second.
+        let from = self.root.join(git(&self.root, &["rev-parse", "--git-path", "index"])?);
+        let kept = std::fs::metadata(&from).and_then(|m| m.modified()).and_then(|time| {
+            std::fs::copy(&from, &index)?;
+            std::fs::File::options().write(true).open(&index)?.set_modified(time)
+        });
+        if kept.is_err() {
+            let _ = std::fs::remove_file(&index);
+        }
         let run = |args: &[&str]| {
             let out =
                 git::bytes(git::command(&self.root).env("GIT_INDEX_FILE", &index).args(self.me).args(args))?;
@@ -604,5 +612,37 @@ impl Ui for Combining {
     }
     fn ask(&self, q: &Question) -> Answer {
         self.to.ask(&Question { title: format!("Combining: {}", q.title), ..q.clone() })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_edit_in_the_same_second_is_in_the_snapshot() {
+        let dir = std::env::temp_dir().join(format!("td-snapshot-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let g = |args: &[&str]| git(&dir, args).unwrap();
+        let then = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        let at = |f: &str| {
+            std::fs::File::options().write(true).open(dir.join(f)).unwrap().set_modified(then).unwrap()
+        };
+        g(&["init", "-q"]);
+        g(&["config", "core.trustctime", "false"]);
+        std::fs::write(dir.join("a.py"), "a - b").unwrap();
+        at("a.py");
+        let mut place = Place::new(&dir, &dir.join("home")).unwrap();
+        g(&["add", "a.py"]);
+        place.git(&dir, &["commit", "-qm", "start"]).unwrap();
+        // The same length and the same time: only the time of the index tells git to look again.
+        std::fs::write(dir.join("a.py"), "a + b").unwrap();
+        at("a.py");
+        at(".git/index");
+        let commit = place.snapshot().unwrap();
+        let copy = place.add("x", &commit).unwrap();
+        assert_eq!(std::fs::read_to_string(copy.join("a.py")).unwrap(), "a + b");
+        drop(place);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
