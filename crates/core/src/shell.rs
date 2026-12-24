@@ -102,14 +102,13 @@ pub fn run(
         std::thread::sleep(Duration::from_millis(pause));
         pause = (pause * 2).min(25);
     };
-    // A background program may still hold the pipe; give it a moment, then end the group.
+    // A background program may still hold the pipe; give it a moment to say something.
     let wait = Instant::now();
     while !reading.is_finished() && wait.elapsed() < Duration::from_millis(300) {
         std::thread::sleep(Duration::from_millis(2));
     }
-    if !reading.is_finished() {
-        stop(child.id());
-    }
+    // Also when nothing holds the pipe: a program that writes to a file would go on unseen.
+    stop(child.id());
     let text = kept.lock().unwrap().text();
     Ok(Output { text, code, timed_out, took: started.elapsed() })
 }

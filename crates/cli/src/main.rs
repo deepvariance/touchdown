@@ -369,6 +369,12 @@ fn start(raw: Vec<String>) -> Res {
             ok()
         }
         "doctor" => setup::doctor(&router, &dir),
+        "bench" if a.words.first().is_some_and(|w| w == "reviewer") => {
+            let file = a.words.get(1).map_or("bench/reviewer.json", String::as_str);
+            let runs = a.get("runs").and_then(|r| r.parse().ok()).unwrap_or(1);
+            print!("{}", clean(&touchdown_core::bench::reviewer(&router, Path::new(file), runs)?));
+            ok()
+        }
         "bench" => run_bench(&home, &config, &a),
         _ => unreachable!(),
     }

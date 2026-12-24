@@ -35,6 +35,7 @@ There are three modes. In *Auto*, the default, it works alone and a second model
 | `touchdown check "npm test"` | set the command that tests this project |
 | `touchdown image`, `video`, `speak`, `music`, `transcribe` | make media |
 | `touchdown skills`, `plugin`, `mcp` | extend it |
+| `touchdown stats` | time, cost and checks of your past requests here |
 | `touchdown doctor` | check that everything is ready |
 
 `touchdown help` lists everything.
@@ -77,6 +78,8 @@ Press `Esc` twice, or type `/rewind`, and choose an earlier message. You can tak
 
 `/context` shows what fills the model's memory. When a conversation gets long, the older part is summed up and the newest messages stay word for word; `/compact` does this at once.
 
+`/continue` goes on after a stop, an error or a provider's limit, without a new message. You can switch with `/model` first. Touchdown never goes on by itself.
+
 `/btw` asks a question on the side, also while the agent works. The answer does not become part of the task.
 
 ## Scripts
@@ -94,7 +97,7 @@ With `--json`, every line has a `type`: `start`, `text`, `tool`, `agent`, `notic
 {"type":"result","outcome":"passed","text":"…","error":null,"files":["src/app.py"],"session":"…","model":"…","steps":3,"seconds":9.0,"cost_usd":0.0015,"tokens":{"input":6800,"cached":0,"output":410}}
 ```
 
-`outcome` is `passed` (the check passed), `finished` (there was no check, or it ran out of time), `failing`, `stopped` or `error`. `cost_usd` is `null` when prices are unknown.
+`outcome` is `passed` (the check passed), `builds` (it builds, and there are no tests), `finished` (there was no check, or it ran out of time), `failing`, `stopped` or `error`. `cost_usd` is `null` when prices are unknown.
 
 ## Editors
 
@@ -106,7 +109,7 @@ With `--json`, every line has a `type`: `start`, `text`, `tool`, `agent`, `notic
 
 ## The check
 
-After the agent edits code, Touchdown runs your project's check command and sends any failure back to the model. It finds the command by itself for Rust, Go, Node, Python, Swift, Elixir, Java and `make test`. To set it:
+After the agent edits code, Touchdown runs your project's check command and sends any failure back to the model. It finds the command by itself for Rust, Go, Node, Python, Swift, Elixir, Java, .NET, Ruby, PHP, Deno, CMake and `make test`. If there are no tests, it runs the build or type check and says only that it builds. To set it:
 
 ```sh
 touchdown check "npm test && npm run lint"
@@ -114,7 +117,17 @@ touchdown check "npm test && npm run lint"
 
 For one run: `--check "pytest tests/api"`, or `--check ""` for none. The check runs without internet.
 
-It runs when the agent thinks it is done, not after every edit. While it works, the agent runs only the tests it needs.
+It runs when the agent thinks it is done, not after every edit. While it works, the agent runs only the tests it needs. If the agent changes tests that existed before, you are told which.
+
+**The closest tests first.** When the whole check took longer than 20 seconds last time, Touchdown first runs the tests closest to the changes, with pytest, `go test` and in Cargo workspaces. If they fail, the model hears of it sooner. If they pass, everything still runs.
+
+**Problems right after an edit.** Off by default. With `edit_check = "auto"` in `config.toml`, a quick command such as `cargo check` runs after edits, and the model sees new problems at once. You can also write your own command there.
+
+### Second look
+
+Off by default, because it costs more and we are still measuring whether it helps. With `second_look = true` in `config.toml`, a fresh conversation gets your request and the change after the check has passed. It does not see what the first model thought. It writes two to five small tests in a copy of your project and runs them on the new code and on the old.
+
+Only a test that fails can send the work back, at most twice. If a repair breaks your own check, it is taken back. The new tests never end up in your project. This needs git and a sandbox.
 
 **Slow tests.** The check may take 15 minutes. Change that with `check_minutes` in `config.toml`, or set a smaller check. A check that runs out of time counts as not tested. It does not count as failed.
 

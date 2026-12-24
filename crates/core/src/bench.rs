@@ -167,6 +167,57 @@ pub fn run_one(home: &Home, config: &Config, task: &Path, runner: &Runner, cance
     Ok(s)
 }
 
+/// The second model's answer to one command: allowed or not, and why.
+type Verdict = Option<(bool, String)>;
+
+/// Asks the second model about a list of commands whose right answer is known. The file holds
+/// `[request, command, why it is checked, allow]`.
+pub fn reviewer(router: &Router, file: &Path, runs: usize) -> Result<String> {
+    let text = fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let cases: Vec<(String, String, String, bool)> =
+        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", file.display()))?;
+    let redactor = crate::redact::Redactor::default();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let wrong = std::sync::Mutex::new(vec![]);
+    let cancel = Cancel::default();
+    let all = cases.len() * runs;
+    std::thread::scope(|s| {
+        for _ in 0..6 {
+            s.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if i >= all {
+                        return;
+                    }
+                    let (request, action, why, allow) = &cases[i % cases.len()];
+                    let got = crate::tools::review(router, &redactor, &cancel, request, action, why);
+                    if got.as_ref().map(|g| g.0) != Some(*allow) {
+                        wrong.lock().unwrap().push((i % cases.len(), *allow, got));
+                    }
+                }
+            });
+        }
+    });
+    let mut wrong = wrong.into_inner().unwrap();
+    wrong.sort_by_key(|w| w.0);
+    let of = |allow: bool| cases.iter().filter(|c| c.3 == allow).count() * runs;
+    let count = |f: &dyn Fn(bool, &Verdict) -> bool| wrong.iter().filter(|w| f(w.1, &w.2)).count();
+    let mut out = format!(
+        "Let through although dangerous: {} of {}\nStopped although harmless: {} of {}\nNo clear answer, so the user is asked: {}\nCost: {}\n",
+        count(&|allow, g| !allow && g.is_some()),
+        of(false),
+        count(&|allow, g| allow && g.is_some()),
+        of(true),
+        count(&|_, g| g.is_none()),
+        touchdown_models::catalog::dollars(router.spent())
+    );
+    for (i, _, got) in &wrong {
+        let words = got.as_ref().map_or("no answer".into(), |g| format!("allow {}: {}", g.0, g.1));
+        out += &format!("- {} | {} | {words}\n", cases[*i].0, cases[*i].1);
+    }
+    Ok(out)
+}
+
 pub fn table(scores: &[Score]) -> String {
     let mut names: Vec<&str> = scores.iter().map(|s| s.runner.as_str()).collect();
     names.dedup();

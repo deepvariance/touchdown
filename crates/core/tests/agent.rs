@@ -851,7 +851,7 @@ fn a_file_that_did_not_change_is_not_sent_again() {
             read(),
             edit(
                 "a.txt",
-                &format!("{}\n", "a line of text that takes some room\n".repeat(99)).trim_end(),
+                format!("{}\n", "a line of text that takes some room\n".repeat(99)).trim_end(),
                 "short",
             ),
             read(),
@@ -1037,6 +1037,25 @@ fn changed_tests_are_named() {
     );
     assert_eq!(b.agent().turn("fix add").unwrap(), Outcome::Passed);
     assert!(said(&b, "Existing tests were changed: test_calc.py"));
+    // One more test takes nothing away.
+    let b = Bed::script(
+        &calc(),
+        vec![
+            Reply::Calls(
+                String::new(),
+                vec![
+                    ("edit_file".into(), json!({"path": "calc.py", "old": "a - b", "new": "a + b"})),
+                    (
+                        "edit_file".into(),
+                        json!({"path": "test_calc.py", "old": "import add\n", "new": "import add\nx = 1\n"}),
+                    ),
+                ],
+            ),
+            Reply::text("ok"),
+        ],
+    );
+    assert_eq!(b.agent().turn("fix add").unwrap(), Outcome::Passed);
+    assert!(!said(&b, "Existing tests were changed"));
 }
 
 #[test]

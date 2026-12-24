@@ -20,11 +20,33 @@ Safety. Please update: some of these holes are in every earlier version.
 
 Longer work.
 
-- When a provider is down or busy, Touchdown keeps trying for up to five minutes and shows that it waits. After that, say "continue" to go on where it stopped
+- When a provider is down or busy, Touchdown keeps trying for up to five minutes and shows that it waits
+- `/continue` goes on after a stop, an error or a provider's limit, without a new message. When the provider says when the limit ends, you see it
 - A summary of a long conversation now keeps the hard facts: which files changed and how the last check ended
 - More providers' ways of saying "this is too long" are understood, so a long conversation is shortened instead of ending in an error
 - `touchdown stats` shows time, cost and checks of past requests. The numbers stay in `.brain` on your computer, without the text of your requests
 - Sign in to tool servers in the browser: `touchdown mcp login <name>`
+
+Faster and cheaper.
+
+- A failed edit shows the model the closest text with its line numbers, so it need not read the file again
+- A file that did not change is not sent twice
+- `cargo test` counts as the check when the check is `cargo test -q`, so it does not run again
+- When the check is slow, the closest tests run first. The whole check always has the last word
+- `/effort` sets how long the model thinks. By default it thinks harder once the check has failed
+- Better use of the cache at Anthropic, OpenAI and OpenRouter. `touchdown stats` says when a cache was lost, and why
+- DeepSeek's own API refused requests after the model had been thinking. Fixed
+
+More to trust.
+
+- Projects without tests are at least built. Touchdown then says that it builds, not that it works
+- You are told when the agent changes tests that existed before
+- Optional: a second look, where a fresh conversation writes tests for your request (`second_look = true`), and new problems right after an edit (`edit_check = "auto"`)
+- Finding functions and classes misses far fewer, in more languages, and knows about an edit at once. Notes carry a date
+- The check is found by itself for .NET, Ruby, PHP, Deno and CMake too
+- Skills with `disable-model-invocation: true` run only when you call them
+- A program that a command left running in the background is always stopped
+- [Five promises](docs/promises.md), each with a test, and a [guide for Windows with WSL](docs/windows.md)
 
 ## 0.3.1 - 2026-12-23
 

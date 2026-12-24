@@ -822,9 +822,8 @@ impl Agent {
     fn name_changed_tests(&self, undo: &Checkpoints, before: &str) {
         // A helper's changes are looked at when everything is combined.
         let Ok(now) = undo.save() else { return };
-        let list = undo.changed(before, &now).unwrap_or_default();
-        let old = list.into_iter().filter(|(kind, f)| *kind != 'A' && crate::results::is_test(f));
-        let old: Vec<String> = old.map(|x| x.1).collect();
+        let mut old = undo.altered(before, &now).unwrap_or_default();
+        old.retain(|f| crate::results::is_test(f));
         if !old.is_empty() {
             self.notice(format!("Existing tests were changed: {}. Look at these yourself.", some(&old)));
         }

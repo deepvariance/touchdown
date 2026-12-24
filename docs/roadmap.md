@@ -7,12 +7,13 @@ Touchdown has the full loop, `.brain`, all providers, media, going back, web pag
 - Test on Linux and Intel Macs by hand; so far only automatic tests run there
 - A benchmark with hundreds of varied, harder tasks from real projects
 - Try every provider, the ChatGPT sign-in and the search services with real accounts. So far TensorFactory is tested live; the rest is tested against copies of their formats
+- Measure the second look, `effort` and `edit_check`, and keep only what helps
+- Try a browser sign-in with real tool servers
 - Try `touchdown acp` by hand in Zed and other editors
 
 ## Later
 
-- Windows
-- Errors from language servers
+- Windows without WSL
 - An extension for VS Code
 - Better pictures in terminals that can show real images
 

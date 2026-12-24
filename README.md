@@ -22,7 +22,7 @@ bun install -g --trust @deepvariance/touchdown
 brew install deepvariance/tap/touchdown
 ```
 
-It runs on macOS and Linux. Windows is not supported yet.
+It runs on macOS and Linux. On Windows, use it [inside WSL](docs/windows.md).
 
 ## Get started
 
@@ -66,13 +66,13 @@ These tasks are small and we wrote them ourselves. Claude Code is also made for 
 - [Guide](docs/guide.md): keys, commands, agents, scripts, editors and settings
 - [Models and providers](docs/models.md)
 - [Skills, tool servers, hooks and plugins](docs/extending.md)
-- [Security](docs/security.md)
+- [Security](docs/security.md) and [our promises](docs/promises.md)
 - [How it is built](docs/architecture.md)
 - [Changelog](CHANGELOG.md) and [roadmap](docs/roadmap.md)
 
 ## Privacy
 
-Touchdown collects nothing and has no server of its own. Your conversations, keys and `.brain` stay on your computer. What the agent reads goes only to the model provider you choose.
+Touchdown collects nothing and has no server of its own. We make [five promises](docs/promises.md), and each one has a test. Your conversations, keys and `.brain` stay on your computer. What the agent reads goes only to the model provider you choose.
 
 ## Contributing
 

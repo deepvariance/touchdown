@@ -53,6 +53,8 @@ A server is either a program on your computer or a web address. `${NAME}` is fil
 
 Tool servers run outside the sandbox, so add only ones you trust.
 
+A skill with `disable-model-invocation: true` at its top runs only when you call it by name.
+
 A project's own servers, hooks and skills stay off until you accept them, and any later change asks again.
 
 ### Sign in with the browser

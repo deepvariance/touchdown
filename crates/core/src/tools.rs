@@ -802,35 +802,8 @@ impl Tools {
     }
 
     fn verdict(&self, action: &str, why: &str) -> Option<(bool, String)> {
-        let judge = self.router.config.read().unwrap().presets.judge.clone();
-        let main = self.router.config.read().unwrap().model.clone();
-        let t = self
-            .router
-            .target(&judge, Level::Fast)
-            .or_else(|_| self.router.target(&main, Level::Fast))
-            .ok()?;
-        // Secrets go first: a cut could leave half of one, which nothing would recognise.
-        let short = |t: &str| middle_cut(&self.redactor.clean(t), 4000);
-        let ask = format!(
-            "User's request:\n{}\n\nThe agent wants to run ({why}):\n{}",
-            short(&self.request.lock().unwrap()),
-            short(action)
-        );
-        let req = Request {
-            model: &t.info.id,
-            system: prompt::JUDGE,
-            messages: &[Message::user(ask)],
-            tools: &[],
-            max_tokens: 2000,
-            ..Default::default()
-        };
-        let reply = self.router.complete(&t, &req, &self.cancel, &mut |_| {}).ok()?;
-        let text = reply.text();
-        let v: Value = serde_json::from_str(text.get(text.find('{')?..=text.rfind('}')?)?).ok()?;
-        Some((
-            v["allow"].as_bool()?,
-            one_line(v["reason"].as_str().unwrap_or("not needed for the request"), 200),
-        ))
+        let request = self.request.lock().unwrap().clone();
+        review(&self.router, &self.redactor, &self.cancel, &request, action, why)
     }
 
     /// Checks a path before use. Returns its real location.
@@ -1799,6 +1772,36 @@ impl Tools {
         }
         Err(format!("there is no tool `{name}`"))
     }
+}
+
+/// The second model's answer: whether the action fits the request, and why. `None` if it gave none.
+pub(crate) fn review(
+    router: &Router,
+    redactor: &Redactor,
+    cancel: &Cancel,
+    request: &str,
+    action: &str,
+    why: &str,
+) -> Option<(bool, String)> {
+    let judge = router.config.read().unwrap().presets.judge.clone();
+    let main = router.config.read().unwrap().model.clone();
+    let t = router.target(&judge, Level::Fast).or_else(|_| router.target(&main, Level::Fast)).ok()?;
+    // Secrets go first: a cut could leave half of one, which nothing would recognise.
+    let short = |t: &str| middle_cut(&redactor.clean(t), 4000);
+    let ask =
+        format!("User's request:\n{}\n\nThe agent wants to run ({why}):\n{}", short(request), short(action));
+    let req = Request {
+        model: &t.info.id,
+        system: prompt::JUDGE,
+        messages: &[Message::user(ask)],
+        tools: &[],
+        max_tokens: 2000,
+        ..Default::default()
+    };
+    let reply = router.complete(&t, &req, cancel, &mut |_| {}).ok()?;
+    let text = reply.text();
+    let v: Value = serde_json::from_str(text.get(text.find('{')?..=text.rfind('}')?)?).ok()?;
+    Some((v["allow"].as_bool()?, one_line(v["reason"].as_str().unwrap_or("not needed for the request"), 200)))
 }
 
 /// The user started this skill, with `/name` or in the words that stand for it.

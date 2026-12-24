@@ -113,6 +113,18 @@ impl Checkpoints {
         .collect()
     }
 
+    /// Files that lost or altered lines since `before`, or are gone. Pure additions do not count.
+    pub(crate) fn altered(&self, before: &str, now: &str) -> Result<Vec<String>> {
+        let out = self.git(&["diff", "--numstat", "-z", "--no-renames", before, now])?;
+        let text = String::from_utf8_lossy(&out).into_owned();
+        let lines = text.split('\0').filter_map(|l| {
+            let mut parts = l.splitn(3, '\t');
+            let (_, minus, path) = (parts.next()?, parts.next()?, parts.next()?);
+            (minus != "0").then(|| path.to_string())
+        });
+        Ok(lines.collect())
+    }
+
     /// The difference as text, for a model to read.
     pub(crate) fn patch(&self, before: &str, now: &str) -> Result<String> {
         let out = self.git(&["diff", "--no-color", "--no-ext-diff", "--no-textconv", before, now])?;
