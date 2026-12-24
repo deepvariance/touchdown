@@ -1,0 +1,14 @@
+Source positions of table rows are wrong if the rows of a table have different indentation. With the table extension on:
+
+    p
+          |a|b|
+    |-|-|
+    |c|d|
+      |e|
+    #
+
+(the header row has six spaces in front of it). Rows, cells and the text in them after the header are reported as if they were indented like the header, sometimes with an end that is before the start.
+
+Expected positions: table 2:7-5:5; header row 2:7-2:11; second row 4:1-4:5 with the cells 4:2-4:2 and 4:4-4:4; third row 5:3-5:5 with the cell 5:4-5:4 and the missing second cell at 5:5-5:5.
+
+Each row counts from its own first character. The end column of the table is the end of its last row in the source, also if the table is inside a block quote or a list item (today the prefix is left out of the count), if it only has a header, and for all kinds of line endings.

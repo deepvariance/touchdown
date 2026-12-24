@@ -1,0 +1,22 @@
+{
+ "repo": "https://github.com/askama-rs/askama",
+ "license": "Apache-2.0",
+ "base": "83243429c8ff5147810ae4e1c34eb01a1a8ccee1",
+ "fix": "a466e7f08c6cac48c211b36646421ff0bb14e889",
+ "link": "https://github.com/askama-rs/askama/pull/819",
+ "date": "2026-12-15",
+ "language": "rust",
+ "setup": "cargo fetch --target \"$(rustc -vV | sed -n 's/^host: //p')\" && cargo test --no-run -p askama -p askama_derive -p askama_parser -p askama_testing --tests",
+ "test": "cargo test --no-fail-fast -p askama -p askama_derive -p askama_parser -p askama_testing --tests",
+ "format": "cargo",
+ "env": {},
+ "timeout": 240,
+ "hidden": [
+  "testing/tests/filter_block.rs"
+ ],
+ "fail_to_pass": [
+  "filter_block::filter_block_center"
+ ],
+ "pass_to_pass": null,
+ "held_out": false
+}

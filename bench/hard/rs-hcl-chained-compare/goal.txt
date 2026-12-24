@@ -1,0 +1,5 @@
+hcl-edit silently drops part of an expression if comparison operators are chained: "1 == 1 == true" is parsed as "1 == 1", and the rest is gone.
+
+By the HCL specification, operators with the same precedence go from left to right, so it should be (1 == 1) == true. The same for the others: 1 < 2 < 3 is (1 < 2) < 3, 1 <= 2 >= 3 > 4 is ((1 <= 2) >= 3) > 4, and since == and != bind less strongly than < and >, 1 < 2 == 3 > 4 is (1 < 2) == (3 > 4). Written back, such an expression looks as it did before.
+
+Evaluation in hcl-rs then follows: "1 == 2 == false" is true, "1 != 1 != true" is true, and "1 < 2 < 3" is an error, because it compares the boolean true with the number 3.

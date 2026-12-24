@@ -36,7 +36,7 @@ def meter(model, key, prices, limit):
             run, _, path = self.path.lstrip("/").partition("/")
             chat = path.split("?")[0].endswith(("chat/completions", "/messages"))
             with lock:
-                bill = bills.setdefault(run, {"calls": 0, "input": 0, "output": 0, "model_seconds": 0})
+                bill = bills.setdefault(run, {"calls": 0, "input": 0, "cached": 0, "output": 0, "model_seconds": 0})
                 spent = sum(b["input"] * prices[0] + b["output"] * prices[1] for b in bills.values()) / 1e6
             if chat and spent > limit:
                 self.send_response(402); self.end_headers()
@@ -79,6 +79,7 @@ def meter(model, key, prices, limit):
                     bill["calls"] += 1
                     bill["model_seconds"] = round(bill["model_seconds"] + time.time() - began, 1)
                     bill["input"] += use.get("input", 0)
+                    bill["cached"] += use.get("cached", 0)
                     bill["output"] += use.get("output", 0)
 
         @staticmethod
@@ -91,7 +92,8 @@ def meter(model, key, prices, limit):
             i = u.get("prompt_tokens", u.get("input_tokens", 0) or 0) or 0
             i += (u.get("cache_read_input_tokens") or 0) + (u.get("cache_creation_input_tokens") or 0)
             o = u.get("completion_tokens", u.get("output_tokens", 0) or 0) or 0
-            return {"input": max(i, use.get("input", 0)), "output": max(o, use.get("output", 0))} if i or o else use
+            c = (u.get("prompt_tokens_details") or {}).get("cached_tokens") or u.get("cache_read_input_tokens") or 0  # part of the input
+            return {k: max(n, use.get(k, 0)) for k, n in (("input", i), ("cached", c), ("output", o))} if i or o else use
 
         def do_POST(self):
             self.forward(self.rfile.read(int(self.headers.get("content-length", 0))))
@@ -231,7 +233,7 @@ def main():
                 note = "over 300s"
             secs = time.time() - start
             ok = judge(task, dir)
-        b = bills.get(run, {"calls": 0, "input": 0, "output": 0, "model_seconds": 0})
+        b = bills.get(run, {"calls": 0, "input": 0, "cached": 0, "output": 0, "model_seconds": 0})
         r = dict(agent=agent, task=task.name, run=n, solved=ok, seconds=round(secs, 1), **b,
                  cost=(b["input"] * prices[0] + b["output"] * prices[1]) / 1e6, note=note)
         print(f"{'ok ' if ok else 'NO '} {agent:<10} {task.name:<24} {secs:6.1f}s  {b['calls']:>3} calls  ${r['cost']:.4f}  {note}", file=sys.stderr)

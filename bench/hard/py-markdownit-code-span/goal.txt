@@ -1,0 +1,12 @@
+An unclosed link or image label makes a later code span come out as plain text.
+
+    md = MarkdownIt("commonmark")
+    md.render("[foo `bar` baz`")    # <p>[foo `bar` baz`</p>
+    md.render("![alt `code` x`")    # <p>![alt `code` x`</p>
+    md.render("[`a` `` x")          # <p>[`a` `` x</p>
+
+Expected, as in commonmark.js: [foo <code>bar</code> baz` and ![alt <code>code</code> x` and [<code>a</code> `` x. Without the "[" the code spans are recognised. The bracket makes the parser look ahead over part of the line, and what it remembers about backticks from that look is wrong later.
+
+When the parser only looks at a part of the line (state.posMax is smaller than the source), a closing run of backticks counts only if the whole run ends inside that part, and the length of a run is always its full length in the source, never cut off at posMax. So [`](``) is a link with the text "`", and [`a](/x)``b is a link followed by ``b. Code spans still win over links when their closing run comes after the label: [foo `bar](/url)` baz contains <code>bar](/url)</code>.
+
+The rule for spaces has to stay right: one space is removed from each side if the content starts and ends with a space and is not made only of spaces. A tab or a no-break space between two spaces is not "only spaces".

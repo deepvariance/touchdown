@@ -1,0 +1,9 @@
+The Python message extractor takes dictionary keys for messages.
+
+    gettext(dict['key'])
+    gettext(dict['key1']['key2'])
+    pgettext(context, dictionary["key"])
+
+All arguments here are variables, so extract_python should find nothing. Today it extracts "key" and so on. Strings used as a subscript inside a call are not messages.
+
+A call inside a list still has to be found: [_('text')] gives the message 'text' with its line number.

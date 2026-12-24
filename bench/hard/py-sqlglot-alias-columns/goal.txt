@@ -1,0 +1,10 @@
+The column names of a subquery alias are lost when writing BigQuery or SQLite, so the outer query refers to names that do not exist.
+
+    sqlglot.transpile("SELECT a FROM (SELECT 1 AS x, 2 AS y) AS c(a, b)", read="duckdb", write="sqlite")
+    # SELECT a FROM (SELECT 1 AS x, 2 AS y) AS c      -> no such column: a
+
+Expected, for both dialects: SELECT a FROM (SELECT 1 AS a, 2 AS b) AS c. BigQuery already pushes the names down for CTEs, and subqueries should work the same way:
+- If the alias has fewer names than there are columns, the other columns keep their names: (SELECT 1 AS bar, 2 AS baz) AS t(foo) becomes (SELECT 1 AS foo, 2 AS baz) AS t.
+- For a UNION the names go to the first SELECT: (SELECT 1 UNION ALL SELECT 2) AS t(foo) becomes (SELECT 1 AS foo UNION ALL SELECT 2) AS t.
+- For star queries this is not possible. The warning, which now covers CTEs and subqueries, should start with "Can't push down alias column names for star queries.".
+- Something in parentheses that is no query, such as (t JOIN u ON t.x = u.y) AS c(a, b), still drops the list with the existing warning "Named columns are not supported in table alias.".

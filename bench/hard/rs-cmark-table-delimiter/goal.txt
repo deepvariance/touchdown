@@ -1,0 +1,8 @@
+pulldown-cmark accepts tables that GitHub and other parsers do not. With tables turned on,
+
+    |a|b|
+    |- -|-|
+
+is parsed as a table. It should be an ordinary paragraph, because there is a space in the middle of a delimiter cell.
+
+Expected: no spaces inside the delimiter of a cell. All of "- -", ": -", "- :", ": -:" and ":- :" make the block a normal paragraph. Spaces before and after the delimiter are still allowed: "  --  ", "  :-  ", "  -:  " and "  :-:  " are fine.

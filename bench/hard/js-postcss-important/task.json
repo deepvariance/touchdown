@@ -1,0 +1,22 @@
+{
+ "repo": "https://github.com/postcss/postcss",
+ "license": "MIT",
+ "base": "4b3c10ad9dcca278940a978301d89b87371fd0a7",
+ "fix": "c79dac943287df45b10e603927e3157b9c4ea1f0",
+ "link": "https://github.com/postcss/postcss/pull/2213",
+ "date": "2026-12-05",
+ "language": "javascript",
+ "setup": "npm install --no-package-lock --legacy-peer-deps --ignore-scripts --no-audit --no-fund --before=2026-12-05",
+ "test": "uvu -r ts-node/register/transpile-only test '\\.test\\.(ts|js)$'",
+ "format": "uvu",
+ "env": {},
+ "timeout": 240,
+ "hidden": [
+  "test/parse.test.ts"
+ ],
+ "fail_to_pass": [
+  "parse.test.ts"
+ ],
+ "pass_to_pass": null,
+ "held_out": false
+}

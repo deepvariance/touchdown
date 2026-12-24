@@ -1,0 +1,9 @@
+A {% set %} inside {% autoescape %} changes the variable outside of the block:
+
+    {% autoescape true %}{% set x = 2 %}{% endautoescape %}{{ x }}
+
+With x => 1 this prints 2. Jinja2 prints 1, and {% with %} and {% for %} in MiniJinja already keep their assignments inside.
+
+Expected: assignments in an autoescape block are visible in the block and gone after it, both for variables that existed before and for new ones. Assignments in the body of {% filter %} and of a {% set x %}...{% endset %} block stay inside as well.
+
+This has to be right if the block is left with {% break %} or {% continue %}: afterwards the variables and the escaping mode are those from before the block, and nothing that was being captured is left over, also if several of these blocks are nested in the loop.

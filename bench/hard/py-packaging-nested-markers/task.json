@@ -1,0 +1,30 @@
+{
+ "repo": "https://github.com/pypa/packaging",
+ "license": "Apache-2.0 OR BSD-2-Clause",
+ "base": "7f97c257563e57a85627bb7e2d6b165ccee67fbf",
+ "fix": "4d7875f85e64aa9d56fe69af5eb017e796659fd1",
+ "link": "https://github.com/pypa/packaging/pull/1450",
+ "date": "2026-11-13",
+ "language": "python",
+ "setup": "uv venv -q --clear --python 3.12 \"$VENV\" && uv pip install -q -e . pytest pretend tomli_w hypothesis",
+ "test": "python -m pytest -q -p no:cacheprovider --junitxml=\"$REPORT\" tests",
+ "format": "junit",
+ "env": {
+  "PYTHONPATH": "{work}/src",
+  "UV_EXCLUDE_NEWER": "2026-11-13T20:42:15Z"
+ },
+ "timeout": 240,
+ "hidden": [
+  "tests/test_markers.py",
+  "tests/test_requirements.py"
+ ],
+ "fail_to_pass": [
+  "tests.test_markers.TestMarker::test_parses_invalid_too_deeply_nested[10000]",
+  "tests.test_markers.TestMarker::test_parses_invalid_too_deeply_nested[201]",
+  "tests.test_markers.TestMarker::test_parses_nesting_at_limit",
+  "tests.test_markers::test_pickle_combined_marker_roundtrip_at_nesting_limit",
+  "tests.test_requirements.TestRequirementParsing::test_error_when_marker_too_deeply_nested"
+ ],
+ "pass_to_pass": null,
+ "held_out": false
+}

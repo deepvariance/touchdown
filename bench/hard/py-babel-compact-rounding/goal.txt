@@ -1,0 +1,7 @@
+format_compact_decimal picks the unit before it rounds, so numbers just below the next unit come out wrong:
+
+    format_compact_decimal(999999, locale='en_US', format_type='short')     # '1000K', expected '1M'
+    format_compact_decimal(999999999, locale='en_US', format_type='short')  # '1000M', expected '1B'
+    format_compact_decimal(999999, locale='en_US', format_type='long')      # '1000 thousand', expected '1 million'
+
+Negative numbers have the same problem (-999999 should be '-1M'). Values that do not round up into the next unit stay the same: 999499 is '999K', and 999949 with fraction_digits=1 is '999.9K'.

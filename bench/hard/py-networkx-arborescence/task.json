@@ -1,0 +1,26 @@
+{
+ "repo": "https://github.com/networkx/networkx",
+ "license": "BSD-3-Clause",
+ "base": "d0e6fafb92f35f7171f7c16cc5063f425562ae4e",
+ "fix": "78192bab48d7ddd56da50d5b6e9884c19867cdd5",
+ "link": "https://github.com/networkx/networkx/pull/8979",
+ "date": "2026-12-13",
+ "language": "python",
+ "setup": "uv venv -q --clear --python 3.12 \"$VENV\" && uv pip install -q -e . pytest numpy scipy",
+ "test": "python -m pytest -q -p no:cacheprovider --junitxml=\"$REPORT\" networkx/algorithms/tree networkx/algorithms/tests/test_chordal.py",
+ "format": "junit",
+ "env": {
+  "PYTHONPATH": "{work}",
+  "UV_EXCLUDE_NEWER": "2026-12-13T09:27:40Z"
+ },
+ "timeout": 240,
+ "hidden": [
+  "networkx/algorithms/tree/tests/test_branchings.py"
+ ],
+ "fail_to_pass": [
+  "networkx.algorithms.tree.tests.test_branchings::test_spanning_arborescence_extreme_weights",
+  "networkx.algorithms.tree.tests.test_branchings::test_spanning_arborescence_sufficient_weight_shift"
+ ],
+ "pass_to_pass": null,
+ "held_out": true
+}

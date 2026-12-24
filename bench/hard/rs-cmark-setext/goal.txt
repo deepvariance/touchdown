@@ -1,0 +1,12 @@
+A fuzzer found an input that makes pulldown-cmark abort. With definition lists and heading attributes turned on:
+
+    x  2
+    :x
+      {}
+     -
+
+It should render without a crash as a definition list whose definition is <h2>x</h2>. The same goes for a heading with an attribute block on a line of its own inside a list item or a block quote.
+
+What we expect for setext headings whose last line is only an attribute block such as {.class} or {}:
+- The attributes are applied, the line disappears, and so does the line break before it: "foo", then "{.class}", then "===" gives <h1 class="class">foo</h1>, and not "foo" followed by a newline before </h1>. (Some current tests expect that newline. That is wrong.)
+- If the text line before it ends in a backslash, the backslash is ordinary text, as it always is at the end of a heading: <h2>x\</h2>, also when there is no attribute line at all.

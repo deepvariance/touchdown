@@ -1,0 +1,9 @@
+Closing a memory object stream does not wake up a task that is blocked on that same stream.
+
+If one task waits in MemoryObjectReceiveStream.receive() and another task closes that receive stream, the waiting task is never woken and hangs until it is cancelled. The same goes for a task blocked in send() on a send stream that gets closed. Trio's memory channels raise trio.ClosedResourceError in the waiting task.
+
+Expected:
+- A task blocked in receive() or send() on a stream object that is closed gets ClosedResourceError. Other clones of the stream are not affected: tasks waiting on them stay waiting and still work.
+- After a blocked receive() was ended this way, an item sent right after close(), even before the woken task had a chance to run, is not given to it and lost. It stays available to another clone of the receive stream.
+- When a send stream is closed while a send() is blocked on it, the item of that send is withdrawn: receive_nowait() on the other side raises WouldBlock if other send clones are open, or EndOfStream if none are.
+- If the item had already been handed over before the close (the receiver took the sender's item, or the sender gave its item to the waiting receiver), the operation counts as done and send() or receive() returns normally, even if the task only runs after the close.

@@ -1,0 +1,8 @@
+logger.opt(colors=True) formats some messages differently from the normal logger.
+
+    logger.info("{[0]}", [1])                   # 1
+    logger.opt(colors=True).info("{[0]}", [1])  # ValueError
+
+Fields that start with an index or an attribute ("{[0]}", "{.real}", or mixed as in "{} {[1]}") should be numbered automatically, exactly as str.format() does it. "{0.real} {1[0]}" has to work too, and a name like "{²}" is a keyword name and not a number.
+
+Mixing automatic and manual numbering should fail as in str.format(), and with the right message for each direction. "{1} {}" and "{0.real} {}" raise ValueError "cannot switch from manual field specification to automatic field numbering". "{} {0}" and "{[0]} {1}" raise ValueError "cannot switch from automatic field numbering to manual field specification".

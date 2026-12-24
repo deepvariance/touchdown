@@ -1,0 +1,11 @@
+On asyncio, a CancelScope can swallow a native Task.cancel() that arrives at the same moment as the scope's own cancellation.
+
+If the scope has already cancelled its host task and someone calls task.cancel() in the same event loop iteration, before the task runs again, asyncio folds both into one CancelledError. The scope believes the error is its own and swallows it. The task then carries on normally although task.cancelling() is still above zero, and whoever cancelled it waits forever. We hit this in a real service through connect_tcp().
+
+    async def main():
+        with move_on_after(0):
+            asyncio.get_running_loop().call_soon(task.cancel)
+            await sleep_forever()
+        # reached today, must not be reached
+
+Expected: the CancelledError goes on out of the scope, the task ends up cancelled, and scope.cancelled_caught is False. The scope takes back only its own cancellation requests, so task.cancelling() afterwards still counts the native ones, including any that were already there before the scope was entered. An older native cancellation from before the scope was entered must not by itself make a scope let its own cancellation out. It also has to work if the CancelledError comes wrapped in an exception group.

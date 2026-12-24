@@ -1,0 +1,24 @@
+{
+ "repo": "https://github.com/fastify/fastify",
+ "license": "MIT",
+ "base": "9e9f61a6bf092bbd3cf8d10b792432aa8be085af",
+ "fix": "37df44a421817e7bb048fce834bf691abb0999d6",
+ "link": "https://github.com/fastify/fastify/pull/7118",
+ "date": "2026-10-15",
+ "language": "javascript",
+ "setup": "npm install --no-package-lock --ignore-scripts --no-audit --no-fund --before=2026-10-15",
+ "test": "node --test --test-reporter=junit --test-reporter-destination=\"$REPORT\" test/content-*.test.js test/hooks*.test.js test/reply-error.test.js",
+ "format": "junit",
+ "env": {},
+ "timeout": 240,
+ "hidden": [
+  "test/content-parser.test.js"
+ ],
+ "fail_to_pass": [
+  "a synchronous throw in a custom parser is handled like a route error, not an uncaught exception::a thrown error with a statusCode is preserved",
+  "a synchronous throw in a custom parser is handled like a route error, not an uncaught exception::parseAs string parser",
+  "a synchronous throw in a custom parser is handled like a route error, not an uncaught exception::stream-mode parser"
+ ],
+ "pass_to_pass": null,
+ "held_out": true
+}

@@ -1,0 +1,30 @@
+{
+ "repo": "https://github.com/urllib3/urllib3",
+ "license": "MIT",
+ "base": "e349d97f2bf234b95d5dd9e689d056a521dfc3b0",
+ "fix": "01cd60b539f808a65e9c5aa93db1c48292432176",
+ "link": "https://github.com/urllib3/urllib3/pull/5126",
+ "date": "2026-10-20",
+ "language": "python",
+ "setup": "uv venv -q --clear --python 3.12 \"$VENV\" && uv pip install -q -e . --group dev",
+ "test": "python -m pytest -q -p no:cacheprovider --junitxml=\"$REPORT\" test/with_dummyserver/test_poolmanager.py test/with_dummyserver/test_socketlevel.py test/test_poolmanager.py test/test_connectionpool.py",
+ "format": "junit",
+ "env": {
+  "PYTHONPATH": "{work}/src",
+  "SETUPTOOLS_SCM_PRETEND_VERSION": "2.7.0",
+  "UV_EXCLUDE_NEWER": "2026-10-20T18:57:02Z"
+ },
+ "timeout": 240,
+ "hidden": [
+  "test/with_dummyserver/test_poolmanager.py",
+  "test/with_dummyserver/test_socketlevel.py"
+ ],
+ "fail_to_pass": [
+  "test.with_dummyserver.test_poolmanager.TestPoolManager::test_redirect_cross_host_headers_none",
+  "test.with_dummyserver.test_socketlevel.TestProxyManager::test_redirect_rewrites_host_and_strips_credentials[cross-host]",
+  "test.with_dummyserver.test_socketlevel.TestProxyManager::test_redirect_rewrites_host_and_strips_credentials[proxy-origin]",
+  "test.with_dummyserver.test_socketlevel.TestProxyManager::test_redirect_rewrites_host_and_strips_credentials[same-host]"
+ ],
+ "pass_to_pass": null,
+ "held_out": false
+}

@@ -1,0 +1,7 @@
+The case filters of MiniJinja differ from Jinja2 for some Unicode text. This is about the Rust version; the Go port in the same repository can be left alone.
+
+- capitalize must turn the first character into title case, not upper case, like Python's str.capitalize(): "ß" gives "Ss" (now "SS"), "ﬁre" gives "Fire", "ǆemal" gives "ǅemal", "ᾳ" gives "ᾼ", "ﬃX" gives "Ffix", "ᾷ" gives "Α" followed by U+0342 and U+0345. The Georgian letter "ა" stays as it is.
+- A capital sigma at the end of a word becomes "ς". title and capitalize get this wrong: "ΑΣ"|title and "ΑΣ"|capitalize should be "Ας", "ΣΑΣΑ"|title is "Σασα", "ΣΊΣΥΦΟΣ ΟΔΟΣ."|title is "Σίσυφος Οδος.". As in Python, whether a sigma is final depends on the letters around it in the whole text, where combining accents and characters such as the apostrophe are looked through: "ΑΣ'Σ"|title is "Ασ'ς" and "ΟΔΟΣ" + U+0301 + " ΟΔΟΣA" becomes "Οδος" + U+0301 + " Οδοσa". A single "Σ" starts a word, so it stays "Σ" with title and capitalize, and lower gives "σ".
+- title keeps using the upper case form for the first letter of a word: "ß ﬁre"|title is "SS FIre".
+
+upper and lower are right already. The standard library has no title case, so you need your own small table for the characters where title case and upper case differ. Do not add a dependency for it.

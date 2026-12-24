@@ -1,0 +1,12 @@
+Help pages break lines in the middle of words.
+
+HelpFormatter.write_usage cuts option names at a hyphen ("--max-" at the end of one line, "retry-count" on the next), and when there is little room a long argument name is cut into pieces, down to one letter per line.
+
+Expected: every place that wraps text (click.formatting.wrap_text, and HelpFormatter.write_usage, write_text and write_dl) breaks lines only at whitespace. It never breaks after a hyphen inside a word, and a word that is wider than the line is not cut: it goes whole on a line of its own.
+
+    wrap_text("Add --avoid-motorways to stay on country roads.", 20)
+    -> "Add" / "--avoid-motorways to" / "stay on country" / "roads."
+    wrap_text("Visit Llanfairpwllgwyngyll in Wales.", 10)
+    -> "Visit" / "Llanfairpwllgwyngyll" / "in Wales."
+
+Words with ANSI colour codes stay whole as well, with all their escape sequences, and the codes do not count for the width. A width below one still raises ValueError ("invalid width 0"). Text that starts with a space under an indent that is wider than the width has to return and not loop forever: wrap_text(" rain", 5, initial_indent=" " * 8, subsequent_indent=" " * 8) is "        rain".

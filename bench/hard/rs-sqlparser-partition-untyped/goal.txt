@@ -1,0 +1,16 @@
+In CREATE TABLE ... PARTITION OF, PostgreSQL does not allow data types for the columns:
+
+    CREATE TABLE part PARTITION OF root (id NOT NULL, note DEFAULT 'x', flag) DEFAULT
+
+The parser always wants a type. So (id NOT NULL) becomes a column with the type "NOT" and the option NULL, and (flag) or (note DEFAULT 'x') fail.
+
+Expected with the PostgreSQL and the generic dialect: in this form a column is a name, optionally WITH OPTIONS, and then column constraints. The data type in the tree is DataType::Unspecified, as for SQLite columns without a type. WITH OPTIONS is accepted and dropped when the statement is written back. Named constraints (id CONSTRAINT id_present NOT NULL) and table constraints work as in other tables.
+
+Errors:
+- (id INT): "Expected: ',' or ')' after column definition, found: INT"
+- (id WITH NOT NULL): "Expected: ',' or ')' after column definition, found: WITH"
+- (id CONSTRAINT c): "Expected: constraint details after CONSTRAINT <name>, found: )"
+- (id CONSTRAINT c COLLATE): "Expected: identifier, found: )"
+- (42): "Expected: column name or constraint definition, found: 42"
+
+And in SQLite, CREATE TABLE t ('a' CONSTRAINT c) should give the same "Expected: constraint details after CONSTRAINT <name>, found: )" error.

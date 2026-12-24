@@ -1,0 +1,25 @@
+{
+ "repo": "https://github.com/python-babel/babel",
+ "license": "BSD-3-Clause",
+ "base": "7b00bf9e20420e64cc9eecd7f8c82d8c26a41351",
+ "fix": "419a228ffd8c67178dd3315a8bcd4b5c1c5b51f7",
+ "link": "https://github.com/python-babel/babel/pull/1301",
+ "date": "2026-10-30",
+ "language": "python",
+ "setup": "uv venv -q --clear --python 3.12 \"$VENV\" && uv pip install -q -e . pytest freezegun pytz tzdata && python scripts/download_import_cldr.py && rm -rf cldr/cldr-* cldr/*.zip",
+ "test": "python -m pytest -q -p no:cacheprovider --junitxml=\"$REPORT\" tests",
+ "format": "junit",
+ "env": {
+  "PYTHONPATH": "{work}",
+  "UV_EXCLUDE_NEWER": "2026-10-30T11:18:14Z"
+ },
+ "timeout": 240,
+ "hidden": [
+  "tests/test_numbers_format_decimal.py"
+ ],
+ "fail_to_pass": [
+  "tests.test_numbers_format_decimal::test_compact_rounding_carries_to_next_magnitude"
+ ],
+ "pass_to_pass": null,
+ "held_out": false
+}

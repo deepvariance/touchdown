@@ -1,0 +1,30 @@
+{
+ "repo": "https://github.com/executablebooks/markdown-it-py",
+ "license": "MIT",
+ "base": "1c70dcec10b245bfac7349a31725cc3a8ee06d40",
+ "fix": "f5af61fc11ca1c8f8601f2cc8df3cb2955a45f6d",
+ "link": "https://github.com/executablebooks/markdown-it-py/pull/439",
+ "date": "2026-11-09",
+ "language": "python",
+ "setup": "uv venv -q --clear --python 3.12 \"$VENV\" && uv pip install -q -e '.[linkify,plugins]' pytest pytest-regressions",
+ "test": "python -m pytest -q -p no:cacheprovider --junitxml=\"$REPORT\" tests --ignore=tests/test_fuzz.py",
+ "format": "junit",
+ "env": {
+  "PYTHONPATH": "{work}",
+  "UV_EXCLUDE_NEWER": "2026-11-09T22:48:44Z"
+ },
+ "timeout": 240,
+ "hidden": [
+  "tests/test_port/fixtures/commonmark_extras.md",
+  "tests/test_port/test_misc.py"
+ ],
+ "fail_to_pass": [
+  "tests.test_port.test_fixtures::test_commonmark_extras[776-Unclosed link labels must not suppress a later code span (#438).-[foo `bar` baz`\\n-<p>[foo <code>bar</code> baz`</p>\\n]",
+  "tests.test_port.test_fixtures::test_commonmark_extras[783-Unclosed image labels must not suppress a later code span (#438).-![alt `code` x`\\n-<p>![alt <code>code</code> x`</p>\\n]",
+  "tests.test_port.test_fixtures::test_commonmark_extras[818-title66-` \\t `\\n-<p><code>\\t</code></p>\\n]",
+  "tests.test_port.test_fixtures::test_commonmark_extras[825-title67-` \\xa0 `\\n-<p><code>\\xa0</code></p>\\n]",
+  "tests.test_port.test_misc::test_backtick_closer_must_end_within_pos_max[closer-measured-in-full]"
+ ],
+ "pass_to_pass": null,
+ "held_out": false
+}

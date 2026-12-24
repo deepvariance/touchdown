@@ -1,0 +1,25 @@
+{
+ "repo": "https://github.com/markedjs/marked",
+ "license": "MIT",
+ "base": "b2df4fe2d35b61c0ef0ef90f54f9f80b83b676cf",
+ "fix": "7d695d0faed13c37babd4b5933c0e87a3b43ff3a",
+ "link": "https://github.com/markedjs/marked/pull/4323",
+ "date": "2026-12-15",
+ "language": "javascript",
+ "setup": "npm ci --ignore-scripts --no-audit --no-fund --before=2026-12-15",
+ "test": "npm run build:esbuild && node --test --test-reporter=junit --test-reporter-destination=\"$REPORT\" test/unit/*.test.js test/run-spec-tests.js",
+ "format": "junit",
+ "env": {},
+ "timeout": 240,
+ "hidden": [
+  "test/specs/new/autolink_parentheses.html",
+  "test/specs/new/autolink_parentheses.md",
+  "test/specs/redos/quadratic_autolink_trailing.cjs"
+ ],
+ "fail_to_pass": [
+  "autolink_parentheses::autolink_parentheses should pass",
+  "quadratic_autolink_trailing[0]::quadratic_autolink_trailing[0] should pass"
+ ],
+ "pass_to_pass": null,
+ "held_out": false
+}

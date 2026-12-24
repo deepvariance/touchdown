@@ -1,0 +1,26 @@
+{
+ "repo": "https://github.com/BurntSushi/ripgrep",
+ "license": "MIT OR Unlicense",
+ "base": "a75574dea43e7d8a9ae8058d186081825dc7d8c9",
+ "fix": "3860ead1e5b8ea614ef417b28f8e0ab869ab91f4",
+ "link": "https://github.com/BurntSushi/ripgrep/pull/3623",
+ "date": "2026-11-21",
+ "language": "rust",
+ "setup": "cargo fetch --target \"$(rustc -vV | sed -n 's/^host: //p')\" && cargo test --no-run --workspace --tests",
+ "test": "cargo test --no-fail-fast --workspace --tests",
+ "format": "cargo",
+ "env": {},
+ "timeout": 240,
+ "hidden": [
+  "tests/json.rs"
+ ],
+ "fail_to_pass": [
+  "integration::json::multiline_empty_matches",
+  "integration::json::multiline_line_terminators",
+  "integration::json::multiline_match_groups",
+  "integration::json::r1095_crlf_empty_match",
+  "integration::json::r1983_multiline_adjacent_matches"
+ ],
+ "pass_to_pass": null,
+ "held_out": false
+}

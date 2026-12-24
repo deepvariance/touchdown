@@ -1,0 +1,25 @@
+{
+ "repo": "https://github.com/tafia/calamine",
+ "license": "MIT",
+ "base": "6ff598d5d3e18d9a509ed97726f2d4a6bc38d790",
+ "fix": "2f30b5906428f94a6ef664c17a1af1bd33ca918c",
+ "link": "https://github.com/tafia/calamine/pull/815",
+ "date": "2026-11-28",
+ "language": "rust",
+ "setup": "cargo fetch --target \"$(rustc -vV | sed -n 's/^host: //p')\" && cargo test --no-run --all-features --tests",
+ "test": "cargo test --no-fail-fast --all-features --tests",
+ "format": "cargo",
+ "env": {},
+ "timeout": 240,
+ "hidden": [
+  "tests/biff5_defined_name_array_constant.xls",
+  "tests/biff5_truncated_defined_name.xls",
+  "tests/test.rs"
+ ],
+ "fail_to_pass": [
+  "test::test_xls_defined_name_with_array_constant",
+  "test::test_xls_truncated_defined_name_formula"
+ ],
+ "pass_to_pass": null,
+ "held_out": false
+}

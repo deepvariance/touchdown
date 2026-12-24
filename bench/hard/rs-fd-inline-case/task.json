@@ -1,0 +1,22 @@
+{
+ "repo": "https://github.com/sharkdp/fd",
+ "license": "Apache-2.0",
+ "base": "9e904639aee44df4507200cf0ed5e8531e120d6f",
+ "fix": "e3eead9da73fb6bcc41f692304e3c8f968a3ceb1",
+ "link": "https://github.com/sharkdp/fd/pull/2185",
+ "date": "2026-10-23",
+ "language": "rust",
+ "setup": "cargo fetch --target \"$(rustc -vV | sed -n 's/^host: //p')\" && cargo test --no-run --tests",
+ "test": "cargo test --no-fail-fast --tests",
+ "format": "cargo",
+ "env": {},
+ "timeout": 240,
+ "hidden": [
+  "tests/tests.rs"
+ ],
+ "fail_to_pass": [
+  "tests::test_smart_case_inline_flags_and_patterns"
+ ],
+ "pass_to_pass": null,
+ "held_out": true
+}

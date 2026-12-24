@@ -1,0 +1,11 @@
+The optimizer changes the value of some scripts. With OptimizationLevel::None the results are right, but with Simple (the default) and Full they are not:
+
+    fn foo(x) { try { x } catch { 0 } } foo(42)       // 42 expected, gives ()
+    let x = 42; try { foo(); x } catch { 0 }           // 42 expected, gives ()   (foo is an empty function)
+    let x = 42; x; {}                                  // () expected, gives 42
+    fn foo() { loop { break 42; } return; } foo()      // () expected, gives 42
+    fn foo(x) { try { bar(); x } catch { 0 } return; } // () expected, gives x
+
+Rules: the value of a try statement is the value of its try block. An empty block has the value (), also when it comes last after another expression or after a loop, and also when empty blocks are nested. A "return;" at the end of a function gives (), even after a loop that was left with "break value" (loop, for and so on) or after a try statement.
+
+All three optimization levels must give the same result.

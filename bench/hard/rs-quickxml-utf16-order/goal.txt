@@ -1,0 +1,5 @@
+DecodingReader breaks big endian UTF-16 documents that have an encoding declaration.
+
+The declaration only says encoding="UTF-16", and the byte order comes from the BOM or the first bytes, which DecodingReader detects correctly. But if I follow its documentation and call set_encoding with the encoder of the Decl event, the detected UTF-16BE is replaced by UTF-16LE, because that is what the name "UTF-16" stands for in encoding_rs. After that the document is read with swapped bytes, or set_encoding panics when the declaration is longer than the detection prefix.
+
+Expected: if the encoding found by detection is UTF-16 of either byte order and the requested one is too, the detected byte order stays. Documents in UTF-16BE with <?xml version='1.0' encoding='UTF-16'?> are read correctly with and without a BOM.

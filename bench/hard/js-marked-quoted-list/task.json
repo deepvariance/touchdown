@@ -1,0 +1,26 @@
+{
+ "repo": "https://github.com/markedjs/marked",
+ "license": "MIT",
+ "base": "533e323c2587e10cfe71f5a284c3fac42d54f7d0",
+ "fix": "2496cd7476256e12b035b20d75e0f6fd7aa9b21e",
+ "link": "https://github.com/markedjs/marked/pull/4381",
+ "date": "2026-12-15",
+ "language": "javascript",
+ "setup": "npm ci --ignore-scripts --no-audit --no-fund --before=2026-12-15",
+ "test": "npm run build:esbuild && node --test --test-reporter=junit --test-reporter-destination=\"$REPORT\" test/unit/*.test.js test/run-spec-tests.js",
+ "format": "junit",
+ "env": {},
+ "timeout": 240,
+ "hidden": [
+  "test/specs/new/blockquote_list_lazy_items.html",
+  "test/specs/new/blockquote_list_lazy_items.md",
+  "test/specs/redos/quadratic_blockquote_list_lazy.cjs",
+  "test/unit/Lexer.test.js"
+ ],
+ "fail_to_pass": [
+  "blockquote_list_lazy_items::blockquote_list_lazy_items should pass",
+  "quadratic_blockquote_list_lazy[0]::quadratic_blockquote_list_lazy[0] should pass"
+ ],
+ "pass_to_pass": null,
+ "held_out": false
+}

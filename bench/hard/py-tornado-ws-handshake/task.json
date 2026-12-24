@@ -1,0 +1,30 @@
+{
+ "repo": "https://github.com/tornadoweb/tornado",
+ "license": "Apache-2.0",
+ "base": "73823edafa44e119a77f50957e67dff0e9455ec1",
+ "fix": "a72a343abd9b478b917ab681aa4f820715749fe1",
+ "link": "https://github.com/tornadoweb/tornado/pull/3907",
+ "date": "2026-11-24",
+ "language": "python",
+ "setup": "uv venv -q --clear --python 3.12 \"$VENV\" && uv pip install -q -e .",
+ "test": "python -m tornado.test.runtests --verbose tornado.test.websocket_test tornado.test.simple_httpclient_test",
+ "format": "unittest",
+ "env": {
+  "PYTHONPATH": "{work}",
+  "UV_EXCLUDE_NEWER": "2026-11-24T20:33:54Z"
+ },
+ "timeout": 240,
+ "hidden": [
+  "tornado/test/websocket_test.py"
+ ],
+ "fail_to_pass": [
+  "tornado.test.websocket_test.WebSocketClientHandshakeTest.test_connection_header_token_list",
+  "tornado.test.websocket_test.WebSocketClientHandshakeTest.test_connection_header_without_upgrade_token",
+  "tornado.test.websocket_test.WebSocketClientHandshakeTest.test_invalid_accept_header",
+  "tornado.test.websocket_test.WebSocketClientHandshakeTest.test_unsupported_extension",
+  "tornado.test.websocket_test.WebSocketOriginTest.test_check_origin_after_prepare",
+  "tornado.test.websocket_test.WebSocketTest.test_websocket_callbacks"
+ ],
+ "pass_to_pass": null,
+ "held_out": false
+}

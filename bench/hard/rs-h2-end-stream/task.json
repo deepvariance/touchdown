@@ -1,0 +1,23 @@
+{
+ "repo": "https://github.com/hyperium/h2",
+ "license": "MIT",
+ "base": "b0e890842ac16d3c76836fd4fcc06421acb15fa7",
+ "fix": "e8b92c9273a011bf1093cbf09ab639e121b11057",
+ "link": "https://github.com/hyperium/h2/pull/977",
+ "date": "2026-10-09",
+ "language": "rust",
+ "setup": "cargo fetch --target \"$(rustc -vV | sed -n 's/^host: //p')\" && cargo test --no-run --workspace --tests",
+ "test": "cargo test --no-fail-fast --workspace --tests",
+ "format": "cargo",
+ "env": {},
+ "timeout": 240,
+ "hidden": [
+  "tests/h2-tests/tests/stream_states.rs"
+ ],
+ "fail_to_pass": [
+  "stream_states::recv_end_stream_survives_eof",
+  "stream_states::recv_end_stream_survives_go_away"
+ ],
+ "pass_to_pass": null,
+ "held_out": false
+}

@@ -1,0 +1,49 @@
+{
+ "repo": "https://github.com/agronholm/anyio",
+ "license": "MIT",
+ "base": "02ff4f85650413b1c4d12aeafa0a4f9290766393",
+ "fix": "576892e9f1ffd5417dec3bebfe9d8c3cbf5d47dc",
+ "link": "https://github.com/agronholm/anyio/pull/1443",
+ "date": "2026-10-31",
+ "language": "python",
+ "setup": "uv venv -q --clear --python 3.12 \"$VENV\" && uv pip install -q -e . trio --group test",
+ "test": "python -m pytest -q -p no:cacheprovider --junitxml=\"$REPORT\" tests/test_taskgroups.py tests/streams --ignore=tests/streams/test_tls.py",
+ "format": "junit",
+ "env": {
+  "PYTHONPATH": "{work}/src",
+  "SETUPTOOLS_SCM_PRETEND_VERSION": "4.14.0",
+  "UV_EXCLUDE_NEWER": "2026-10-31T09:10:57Z"
+ },
+ "timeout": 120,
+ "hidden": [
+  "tests/streams/test_memory.py"
+ ],
+ "fail_to_pass": [
+  "tests.streams.test_memory::test_close_receive_after_item_sent[asyncio+eager]",
+  "tests.streams.test_memory::test_close_receive_after_item_sent[asyncio+uvloop]",
+  "tests.streams.test_memory::test_close_receive_after_item_sent[asyncio]",
+  "tests.streams.test_memory::test_close_receive_after_item_sent[trio]",
+  "tests.streams.test_memory::test_close_receive_clone_while_receiving[asyncio+eager]",
+  "tests.streams.test_memory::test_close_receive_clone_while_receiving[asyncio+uvloop]",
+  "tests.streams.test_memory::test_close_receive_clone_while_receiving[asyncio]",
+  "tests.streams.test_memory::test_close_receive_clone_while_receiving[trio]",
+  "tests.streams.test_memory::test_close_receive_while_receiving[asyncio+eager]",
+  "tests.streams.test_memory::test_close_receive_while_receiving[asyncio+uvloop]",
+  "tests.streams.test_memory::test_close_receive_while_receiving[asyncio]",
+  "tests.streams.test_memory::test_close_receive_while_receiving[trio]",
+  "tests.streams.test_memory::test_close_send_after_item_received[asyncio+eager]",
+  "tests.streams.test_memory::test_close_send_after_item_received[asyncio+uvloop]",
+  "tests.streams.test_memory::test_close_send_after_item_received[asyncio]",
+  "tests.streams.test_memory::test_close_send_after_item_received[trio]",
+  "tests.streams.test_memory::test_close_send_clone_while_sending[asyncio+eager]",
+  "tests.streams.test_memory::test_close_send_clone_while_sending[asyncio+uvloop]",
+  "tests.streams.test_memory::test_close_send_clone_while_sending[asyncio]",
+  "tests.streams.test_memory::test_close_send_clone_while_sending[trio]",
+  "tests.streams.test_memory::test_close_send_while_sending[asyncio+eager]",
+  "tests.streams.test_memory::test_close_send_while_sending[asyncio+uvloop]",
+  "tests.streams.test_memory::test_close_send_while_sending[asyncio]",
+  "tests.streams.test_memory::test_close_send_while_sending[trio]"
+ ],
+ "pass_to_pass": null,
+ "held_out": false
+}

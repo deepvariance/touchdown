@@ -1,0 +1,26 @@
+{
+ "repo": "https://github.com/immerjs/immer",
+ "license": "MIT",
+ "base": "f2406e1683933a0ca0a9aae85dcd5bee556cb894",
+ "fix": "901f6a637a2c6767e7b98f69e7f0934f1321dff6",
+ "link": "https://github.com/immerjs/immer/pull/1442",
+ "date": "2026-12-22",
+ "language": "javascript",
+ "setup": "npm install --no-package-lock --legacy-peer-deps --ignore-scripts --no-audit --no-fund --before=2026-12-22",
+ "test": "vitest run --reporter=json --outputFile=\"$REPORT\"",
+ "format": "jest",
+ "env": {},
+ "timeout": 240,
+ "hidden": [
+  "__tests__/base.js"
+ ],
+ "fail_to_pass": [
+  "__tests__/base.js::base functionality - array-plugin=true:auto-freeze=true:shallow-copy=false:use-listener=false keeps drafts nested in an inserted value after the array moves it after push() then reverse()",
+  "__tests__/base.js::base functionality - array-plugin=true:auto-freeze=true:shallow-copy=false:use-listener=false keeps drafts nested in an inserted value after the array moves it after push() then shift()",
+  "__tests__/base.js::base functionality - array-plugin=true:auto-freeze=true:shallow-copy=false:use-listener=false keeps drafts nested in an inserted value after the array moves it after push() then sort()",
+  "__tests__/base.js::base functionality - array-plugin=true:auto-freeze=true:shallow-copy=false:use-listener=false keeps drafts nested in an inserted value after the array moves it after push() then unshift()",
+  "__tests__/base.js::base functionality - array-plugin=true:auto-freeze=true:shallow-copy=false:use-listener=false keeps drafts nested in an inserted value after the array moves it when the nested draft is modified"
+ ],
+ "pass_to_pass": null,
+ "held_out": false
+}

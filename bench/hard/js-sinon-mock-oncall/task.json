@@ -1,0 +1,22 @@
+{
+ "repo": "https://github.com/sinonjs/sinon",
+ "license": "BSD-3-Clause",
+ "base": "177e318c283f6841f1c178ed90f3cd505f132520",
+ "fix": "40de5a48c4b9e071ad0887c163aa953a685103f0",
+ "link": "https://github.com/sinonjs/sinon/pull/2717",
+ "date": "2026-10-05",
+ "language": "javascript",
+ "setup": "npm ci --ignore-scripts --no-audit --no-fund --before=2026-10-05",
+ "test": "node ./build.cjs && mocha --reporter json --reporter-option output=\"$REPORT\" \"test/{src,issues}/**/*-test.js\"",
+ "format": "mocha",
+ "env": {},
+ "timeout": 240,
+ "hidden": [
+  "test/src/mock-test.js"
+ ],
+ "fail_to_pass": [
+  "sinonMock mock method multiple times returns callsFake values from ordered matching expectations"
+ ],
+ "pass_to_pass": null,
+ "held_out": false
+}

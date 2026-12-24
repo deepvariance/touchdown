@@ -1,0 +1,8 @@
+Some alternations report the wrong match. With leftmost-first rules the earlier branch wins if it matches at the same position:
+
+    ab*b|ab*c   on "abbc"   reports 0..4, expected 0..3
+    a*?b|a*?a   on "ab"     reports 0..1, expected 0..2
+
+is_match is right; only the offsets and the capture groups are wrong. It happens if all branches begin with the same sub-expression and that part can match in more than one way, for example a repetition. The same patterns with that part written differently give the right answer, so it looks like an optimisation in regex-syntax that rewrites the pattern.
+
+Please fix it for all such patterns, and keep the optimisation where it is safe, for example [A-Z]foo|[A-Z]quux.

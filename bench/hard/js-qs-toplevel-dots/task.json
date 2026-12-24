@@ -1,0 +1,23 @@
+{
+ "repo": "https://github.com/ljharb/qs",
+ "license": "BSD-3-Clause",
+ "base": "6557b969dc77b461a76c591b7605a7057304c370",
+ "fix": "7d68447dc984d1a0a91eae6a4022aafefdb194f2",
+ "link": "https://github.com/ljharb/qs/pull/621",
+ "date": "2026-10-14",
+ "language": "javascript",
+ "setup": "npm install --no-package-lock --ignore-scripts --no-audit --no-fund --before=2026-10-14",
+ "test": "tape 'test/**/*.js'",
+ "format": "tap",
+ "env": {},
+ "timeout": 240,
+ "hidden": [
+  "test/parse.js"
+ ],
+ "fail_to_pass": [
+  "allows enabling dot notation: a dot inside brackets stays part of the key when allowDots is true",
+  "allows enabling dot notation: allowDots does not change how a bracket segment containing a dot is parsed"
+ ],
+ "pass_to_pass": null,
+ "held_out": false
+}

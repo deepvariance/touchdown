@@ -1,0 +1,9 @@
+With --json and --multiline, matches on neighbouring lines are put into one "match" message:
+
+    $ printf '.a1\n.a2' > test; rg '\Wa' --json --multiline test
+
+gives a single match with "lines": ".a1\n.a2" and two submatches. Without --multiline, and in ripgrep 12, there is one message per line. The same happens with -U --pcre2 for a pattern that only matches inside single lines.
+
+Expected: neighbouring matching lines are separate "match" messages, each with its own lines, line_number, absolute_offset, and submatches whose start and end count from the beginning of that message's lines. Lines stay together only if a submatch goes across the line break between them. A submatch that ends with the line break, such as for the pattern \n, does not connect its line with the next one. For example with the pattern \.a[0-9]\n\.b[0-9]|\.c[0-9], the lines ".a1", ".b2 .a3", ".b4" are one message because two submatches connect them, and ".c5" on the next line is a second one.
+
+It also has to be right with --replace, with context lines, with --crlf and --null-data, with text outside ASCII, and for empty matches such as "^" (one message per line, with a submatch 0..0). The numbers in the statistics (matches, matched_lines) do not change.

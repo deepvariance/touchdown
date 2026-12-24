@@ -1,0 +1,11 @@
+isort removes a blank line it should keep, if an indented import block is followed by an import that is indented less but still indented:
+
+    class C:
+        def f(self):
+            import a
+
+        import b
+
+After isort, the empty line between "import a" and "import b" is gone, so the import of the class body sticks to the function body. Expected: this code is already fine and comes out unchanged, also when isort runs on it a second time.
+
+The recent change for "an indented import block followed by a less indented import" caused this. What that change fixed has to stay: an indented block followed by an import at the left margin is still sorted and combined, with the same blank lines as today, and a block whose next line is less indented without a blank line in between is still sorted too.

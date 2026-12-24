@@ -1,0 +1,23 @@
+{
+ "repo": "https://github.com/kivikakk/comrak",
+ "license": "BSD-2-Clause",
+ "base": "a8e317643062e7013143af8f6578f7595f8cd1d8",
+ "fix": "c12e43840c50e73958fce2793f855a859e20575d",
+ "link": "https://github.com/kivikakk/comrak/pull/862",
+ "date": "2026-10-03",
+ "language": "rust",
+ "setup": "cargo fetch --target \"$(rustc -vV | sed -n 's/^host: //p')\" && cargo test --no-run --lib --tests",
+ "test": "cargo test --no-fail-fast --lib --tests",
+ "format": "cargo",
+ "env": {},
+ "timeout": 240,
+ "hidden": [
+  "src/tests/table.rs"
+ ],
+ "fail_to_pass": [
+  "unit comrak::tests::table::sourcepos_with_differently_indented_rows",
+  "unit comrak::tests::table::sourcepos_with_indented_rows_in_containers"
+ ],
+ "pass_to_pass": null,
+ "held_out": false
+}

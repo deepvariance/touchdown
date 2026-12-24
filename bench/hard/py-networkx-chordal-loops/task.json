@@ -1,0 +1,30 @@
+{
+ "repo": "https://github.com/networkx/networkx",
+ "license": "BSD-3-Clause",
+ "base": "abf2feda2252ee4e0d5a66964addf179225dfe76",
+ "fix": "971eee9bd4e075811bc82069936bcddbd97d1330",
+ "link": "https://github.com/networkx/networkx/pull/8913",
+ "date": "2026-10-22",
+ "language": "python",
+ "setup": "uv venv -q --clear --python 3.12 \"$VENV\" && uv pip install -q -e . pytest numpy scipy",
+ "test": "python -m pytest -q -p no:cacheprovider --junitxml=\"$REPORT\" networkx/algorithms/tree networkx/algorithms/tests/test_chordal.py",
+ "format": "junit",
+ "env": {
+  "PYTHONPATH": "{work}",
+  "UV_EXCLUDE_NEWER": "2026-10-22T00:23:18Z"
+ },
+ "timeout": 240,
+ "hidden": [
+  "networkx/algorithms/tests/test_chordal.py"
+ ],
+ "fail_to_pass": [
+  "networkx.algorithms.tests.test_chordal.TestMCS::test_chordal_find_cliques",
+  "networkx.algorithms.tests.test_chordal::test_chordal_graph_clique_ignores_selfloops[1]",
+  "networkx.algorithms.tests.test_chordal::test_chordal_graph_clique_ignores_selfloops[2]",
+  "networkx.algorithms.tests.test_chordal::test_chordal_graph_clique_ignores_selfloops[3]",
+  "networkx.algorithms.tests.test_chordal::test_chordal_graph_clique_ignores_selfloops[4]",
+  "networkx.algorithms.tests.test_chordal::test_chordal_graph_clique_ignores_selfloops[5]"
+ ],
+ "pass_to_pass": null,
+ "held_out": false
+}

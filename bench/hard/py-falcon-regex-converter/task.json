@@ -1,0 +1,48 @@
+{
+ "repo": "https://github.com/falconry/falcon",
+ "license": "Apache-2.0",
+ "base": "e45dd08ea161df21b873480e3685136905ba0dd8",
+ "fix": "eb27592b159fea6678b3c70b16f195b0f990faa9",
+ "link": "https://github.com/falconry/falcon/pull/2715",
+ "date": "2026-09-06",
+ "language": "python",
+ "setup": "uv venv -q --clear --python 3.12 \"$VENV\" && uv pip install -q -e . pytest pyyaml requests testtools aiofiles httpx jsonschema",
+ "test": "python -m pytest -q -p no:cacheprovider --junitxml=\"$REPORT\" tests/test_uri_converters.py tests/test_uri_templates.py tests/test_default_router.py",
+ "format": "junit",
+ "env": {
+  "PYTHONPATH": "{work}",
+  "FALCON_DISABLE_CYTHON": "Y",
+  "UV_EXCLUDE_NEWER": "2026-09-06T20:35:23Z"
+ },
+ "timeout": 240,
+ "hidden": [
+  "tests/test_uri_converters.py"
+ ],
+ "fail_to_pass": [
+  "tests.test_uri_converters::test_regex_converter[--]",
+  "tests.test_uri_converters::test_regex_converter[123-\\\\d+-123]",
+  "tests.test_uri_converters::test_regex_converter[2023-01-15-\\\\d{4}-\\\\d{2}-\\\\d{2}-2023-01-15]",
+  "tests.test_uri_converters::test_regex_converter[a-.-a]",
+  "tests.test_uri_converters::test_regex_converter[abc-[a-z]+-abc]",
+  "tests.test_uri_converters::test_regex_converter[abc-abc-abc]",
+  "tests.test_uri_converters::test_regex_converter[abc123-[a-z]+\\\\d+-abc123]",
+  "tests.test_uri_converters::test_regex_converter[foo_bar-\\\\w+-foo_bar]",
+  "tests.test_uri_converters::test_regex_converter_invalid_pattern_error_message_includes_pattern[(]",
+  "tests.test_uri_converters::test_regex_converter_invalid_pattern_error_message_includes_pattern[*]",
+  "tests.test_uri_converters::test_regex_converter_invalid_pattern_error_message_includes_pattern[[]",
+  "tests.test_uri_converters::test_regex_converter_invalid_pattern_raises_value_error[(?P<1invalid>x)]",
+  "tests.test_uri_converters::test_regex_converter_invalid_pattern_raises_value_error[(?P<name>]",
+  "tests.test_uri_converters::test_regex_converter_invalid_pattern_raises_value_error[(]",
+  "tests.test_uri_converters::test_regex_converter_invalid_pattern_raises_value_error[*]",
+  "tests.test_uri_converters::test_regex_converter_invalid_pattern_raises_value_error[[]",
+  "tests.test_uri_converters::test_regex_converter_invalid_pattern_raises_value_error[\\\\]",
+  "tests.test_uri_converters::test_regex_converter_invalid_pattern_raises_value_error[a{2,1}]",
+  "tests.test_uri_converters::test_regex_converter_no_match[ abc-abc]",
+  "tests.test_uri_converters::test_regex_converter_no_match[-\\\\d+]",
+  "tests.test_uri_converters::test_regex_converter_no_match[123-[a-z]+]",
+  "tests.test_uri_converters::test_regex_converter_no_match[ABC-[a-z]+]",
+  "tests.test_uri_converters::test_regex_converter_no_match[abc-\\\\d+]"
+ ],
+ "pass_to_pass": null,
+ "held_out": false
+}

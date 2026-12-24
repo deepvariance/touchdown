@@ -1,0 +1,13 @@
+A failed subtest is counted twice in the last line of the terminal output. One test with three subtests of which one fails gives "2 failed, 2 subtests passed", because both the subtest and the test around it are counted as "failed".
+
+Expected: "1 failed, 2 subtests passed, 1 subtests failed". In general, failed subtests get their own count, "N subtests failed", after the other counts, and "failed" counts only the tests. The failed subtests are still shown in the FAILURES section and as SUBFAILED lines in the short summary, and the exit code is still 1.
+
+For unittest's subTest():
+- A test with a failing subTest must itself count as failed, as in unittest: it is reported as FAILED (letter F) with a message such as "contains 1 failed subtest", and the summary says "1 failed, 1 subtests failed". Today the test is shown as passed.
+- A test marked with expectedFailure stays xfailed when its subTest fails: "1 xfailed, 1 subtests failed".
+- A test that skips itself after a subTest failed stays skipped ("1 skipped, 1 subtests failed").
+- If the plugin is turned off with -p no:subtests, nothing makes the test itself fail, so a failed subTest is counted as before ("1 failed, 1 passed").
+
+If the run stops early (for example with -x) and only the subtest was reported, the line is "1 subtests failed".
+
+The pytester helpers have to understand the new counts: RunResult.parse_summary_nouns() and parseoutcomes() return the two words as the key, for example {"failed": 1, "subtests passed": 2, "subtests failed": 1, "subtests skipped": 1}.

@@ -1,0 +1,15 @@
+tomlkit cannot read this valid TOML. The standard library's tomllib can:
+
+    [a]
+    b.c = 1
+    b.d = 2
+
+    [x]
+    y = 1
+
+    [a.b.e]
+    f = 3
+
+It fails with ParseError: Key "b" already exists. If there is only one dotted key under b, it works.
+
+Expected: it parses to {"a": {"b": {"c": 1, "d": 2, "e": {"f": 3}}}, "x": {"y": 1}}, and as_string() gives back the same text. Documents that really define something twice must still be refused.

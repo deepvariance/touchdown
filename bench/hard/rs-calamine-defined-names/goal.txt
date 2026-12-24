@@ -1,0 +1,7 @@
+Opening an .xls file can panic, or give a wrong formula for a defined name, if a defined name is an array constant such as ={"a","b"}.
+
+parse_lbl() in src/xls.rs takes the formula of the name from the end of the Lbl record. But the formula comes right after the name, and other data can follow it: the values of an array constant are stored behind the formula. So the wrong bytes are read. In BIFF5 files that can end in "range start index 11 out of range for slice of length 8"; otherwise the name silently gets a wrong formula.
+
+Expected:
+- The workbook opens. A name that is an array constant gets the text that unsupported tokens already get, "Unsupported ptg: 60" in a BIFF5 file, and the other names keep the right reference (for example "Data!$A$1:$B$2").
+- A damaged record does not panic. If the Lbl record is too short for its header or formula, or a formula is shorter than its token needs, opening the workbook returns an XlsError::Len error.

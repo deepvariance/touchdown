@@ -1,0 +1,22 @@
+{
+ "repo": "https://github.com/mitsuhiko/insta",
+ "license": "Apache-2.0",
+ "base": "5c55a2764180fcdbc98d833223c0fca22d98c18b",
+ "fix": "b7c02557c4706e983596e83500593c6a117841f4",
+ "link": "https://github.com/mitsuhiko/insta/pull/943",
+ "date": "2026-11-28",
+ "language": "rust",
+ "setup": "cargo fetch --target \"$(rustc -vV | sed -n 's/^host: //p')\" && cargo test --no-run -p insta --all-features --tests",
+ "test": "cargo test --no-fail-fast -p insta --all-features --tests",
+ "format": "cargo",
+ "env": {},
+ "timeout": 240,
+ "hidden": [
+  "insta/tests/test_redaction.rs"
+ ],
+ "fail_to_pass": [
+  "test_redaction::test_sorted_redaction_runs_after_other_redactions"
+ ],
+ "pass_to_pass": null,
+ "held_out": true
+}

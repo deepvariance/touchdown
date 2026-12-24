@@ -1,0 +1,6 @@
+qs.parse with allowDots: true corrupts a key when there is a literal dot inside a bracket segment.
+
+    qs.parse('outer[a.b]=1', { allowDots: true })   // { outer: { 'a[b]': '1' } }
+    qs.parse('outer[a.b]=1', { allowDots: false })  // { outer: { 'a.b': '1' } }
+
+Expected: both give { outer: { 'a.b': '1' } }. Turning on allowDots should only add dots as another way to write brackets. It must not touch a dot that already is inside brackets. Dots outside of brackets work as before.

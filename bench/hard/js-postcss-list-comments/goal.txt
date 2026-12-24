@@ -1,0 +1,8 @@
+list.comma() and list.space() already ignore separators inside quotes and functions, but not inside CSS comments:
+
+    list.comma('a, /* , */ b')    // now ['a', '/*', '*/ b'], expected ['a', '/* , */ b']
+    list.space('f(/* ) */ a)')    // now ['f(/* )', '*/', 'a)'], expected ['f(/* ) */ a)']
+    list.space('a /* x y */ b')   // expected ['a', '/* x y */', 'b']
+    new Rule({ selector: 'a /* , */, b' }).selectors  // expected ['a /* , */', 'b']
+
+A comment that is never closed runs to the end of the string: list.comma('a, /* , b') is ['a', '/* , b']. "/*" inside a quoted string does not start a comment, and neither does an escaped slash: list.comma('a\\/* , */ b, c') is ['a\\/*', '*/ b', 'c'].
