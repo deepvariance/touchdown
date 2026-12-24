@@ -45,8 +45,12 @@ pub(crate) fn body(r: &Request) -> Value {
         }
     }
     let mark = json!({"type": "ephemeral"});
-    if let Some(block) = messages.last_mut().and_then(|m| m["content"].as_array_mut()?.last_mut()) {
-        block["cache_control"] = mark.clone();
+    // The newest mark saves this request for the next one. The one before it is where the last request
+    // was saved: the service looks back only 20 blocks, and one step with many calls is longer.
+    for m in messages.iter_mut().rev().filter(|m| m["role"] == "user").take(2) {
+        if let Some(block) = m["content"].as_array_mut().and_then(|c| c.last_mut()) {
+            block["cache_control"] = mark.clone();
+        }
     }
     let mut b = json!({
         "model": r.model, "max_tokens": r.max_tokens, "stream": true,
@@ -59,6 +63,9 @@ pub(crate) fn body(r: &Request) -> Value {
             .iter()
             .map(|t| json!({"name": t.name, "description": t.description, "input_schema": t.schema}))
             .collect();
+    }
+    if let Some(e) = r.effort {
+        b["output_config"] = json!({"effort": e.name()});
     }
     b
 }

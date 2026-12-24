@@ -3,6 +3,8 @@
 use crate::checkpoint::Checkpoints;
 use crate::config::{Mode, project_root};
 use crate::hooks::{self, Hooks};
+use crate::look::{Look, Looker, Seen};
+use crate::parallel::Place;
 use crate::redact::Redactor;
 use crate::results::Check;
 use crate::router::{Level, Router, Target};
@@ -21,7 +23,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 use touchdown_brain::Brain;
 use touchdown_models::media::{base64, sniff};
-use touchdown_models::{Cancel, Delta, ErrorKind, Image, Message, Reply, Request, ToolSpec, Usage};
+use touchdown_models::{Cancel, Delta, Effort, ErrorKind, Image, Message, Reply, Request, ToolSpec, Usage};
 
 const MAX_STEPS: usize = 250;
 /// Seconds that an outage may last before the work stops.
@@ -43,6 +45,8 @@ pub struct Options {
     pub base: Option<PathBuf>,
     /// Whether commands can run in a sandbox. Changed only in tests.
     pub sandbox: bool,
+    /// Model answers in one turn before it stops.
+    pub steps: usize,
     /// Set for a helper: what it takes over from the agent that started it.
     pub from: Option<Lead>,
 }
@@ -73,6 +77,7 @@ impl Options {
             servers: vec![],
             base: None,
             sandbox: sandbox::available(),
+            steps: MAX_STEPS,
             from: None,
         }
     }
@@ -84,6 +89,8 @@ pub enum Outcome {
     Passed,
     /// Finished; there was nothing to check.
     Finished,
+    /// Finished, and the project builds. It has no tests that could say more.
+    Builds,
     /// Finished, but the check still fails.
     Failing,
     Stopped,
@@ -94,9 +101,15 @@ impl Outcome {
         match self {
             Outcome::Passed => "passed",
             Outcome::Finished => "finished",
+            Outcome::Builds => "builds",
             Outcome::Failing => "failing",
             Outcome::Stopped => "stopped",
         }
+    }
+
+    /// The work is done as far as anybody knows.
+    pub fn is_good(self) -> bool {
+        matches!(self, Outcome::Passed | Outcome::Finished | Outcome::Builds)
     }
 }
 
@@ -129,6 +142,38 @@ pub struct Agent {
     waited: (Duration, Duration, u32),
     /// The files at the start of this turn, as an id of the undo store.
     before: Arc<Mutex<Option<String>>>,
+    max_steps: usize,
+    /// Names this conversation for the provider's cache.
+    thread: String,
+    /// The check failed in this turn.
+    failed: bool,
+    /// What the provider should still have from the last request.
+    kept: Option<Kept>,
+    /// Why it did not, in this turn.
+    cache_lost: Vec<String>,
+    /// The second look of this turn.
+    look: Option<Looked>,
+}
+
+struct Kept {
+    model: String,
+    effort: Option<Effort>,
+    size: u64,
+    at: Instant,
+}
+
+struct Looked {
+    /// `None` when it wrote no tests that can be used.
+    tests: Option<Look>,
+    /// How often the work was sent back.
+    rounds: u32,
+    /// The files when the check last passed, as an id of the undo store.
+    good: String,
+}
+
+fn random_name() -> String {
+    use std::hash::{BuildHasher, Hasher, RandomState};
+    format!("{:016x}", RandomState::new().build_hasher().finish())
 }
 
 /// Why the conversation gets shorter.
@@ -189,13 +234,12 @@ impl Agent {
         failed.into_iter().for_each(|f| ui.event(Event::Notice(format!("Tool server not started. {f}"))));
 
         let check = match o.check {
-            Some(c) => Some(c),
-            None => std::fs::read_to_string(brain.dir().join("check"))
-                .ok()
-                .or_else(|| touchdown_brain::check_command(&root)),
-        }
-        .map(|c| c.trim().to_string())
-        .filter(|c| !c.is_empty());
+            Some(c) => Some(c.trim().to_string()).filter(|c| !c.is_empty()),
+            None => check_of(&brain, &root),
+        };
+        let builds = check.is_some()
+            && touchdown_brain::check_command(&root).is_none()
+            && check == touchdown_brain::build_command(&root);
         let media = router.tensorfactory().key.is_some();
         let brief = if o.brief { brain.brief(7000) } else { "(not available)\n".into() };
         let mut keys: Vec<String> = router
@@ -209,6 +253,7 @@ impl Agent {
             root: &root,
             brief: &brief,
             check: check.as_deref(),
+            builds,
             skills: &skills,
             sandbox: o.sandbox,
             media,
@@ -254,6 +299,7 @@ impl Agent {
             servers,
             plugins,
             check,
+            builds,
             media,
             hooks,
             rules,
@@ -286,6 +332,12 @@ impl Agent {
             told,
             waited: Default::default(),
             before: Default::default(),
+            max_steps: o.steps,
+            thread: random_name(),
+            failed: false,
+            kept: None,
+            cache_lost: vec![],
+            look: None,
         })
     }
 
@@ -325,6 +377,8 @@ impl Agent {
         self.history.clear();
         self.tools.outside.store(false, Ordering::Relaxed);
         self.tools.touched.lock().unwrap().clear();
+        self.tools.forget_reads();
+        (self.thread, self.kept) = (random_name(), None);
         *self.tools.last_check.lock().unwrap() = None;
         self.asked.clear();
         self.context_used = 0;
@@ -351,6 +405,8 @@ impl Agent {
         self.history = self.session.rewind(&dir, id)?;
         self.asked = points[..at].iter().map(|p| p.text.clone()).collect();
         self.context_used = 0;
+        self.tools.forget_reads();
+        self.kept = None;
         if !files && !self.history.is_empty() {
             self.push(Message::user("(The user went back to this point in the conversation, but kept the files as they are now. Read a file again before relying on what you remember of it.)"));
         }
@@ -420,7 +476,24 @@ impl Agent {
 
     /// Works on one request until it is done. The caller resets `cancel` first: it may be shared.
     pub fn turn(&mut self, input: &str) -> Result<Outcome> {
+        self.start(Some(input))
+    }
+
+    /// Goes on where an error or a stop ended the work, without a new message from the user.
+    pub fn go_on(&mut self) -> Result<Outcome> {
+        if self.history.is_empty() {
+            return Err("There is nothing to go on with yet.".into());
+        }
+        self.start(None)
+    }
+
+    fn start(&mut self, new: Option<&str>) -> Result<Outcome> {
+        let last = self.asked.last().cloned().unwrap_or_default();
+        let input = new.unwrap_or(&last);
         self.level = Level::Balanced;
+        self.failed = false;
+        self.look = None;
+        self.cache_lost.clear();
         self.waited = Default::default();
         *self.tools.tally.lock().unwrap() = Default::default();
         let (began, usage, spent) = (Instant::now(), self.usage, self.tools.router.spent());
@@ -434,7 +507,7 @@ impl Agent {
         let mut added = String::new();
         for (event, more) in [("SessionStart", json!({})), ("UserPromptSubmit", json!({"prompt": input}))] {
             let start = event == "SessionStart";
-            if start && self.greeted || !self.tools.hooks.has(event) {
+            if start && self.greeted || !start && new.is_none() || !self.tools.hooks.has(event) {
                 continue;
             }
             let said = self.tools.hooks.run(event, more, &self.tools.cancel);
@@ -449,6 +522,22 @@ impl Agent {
             added = format!("\n\n(Added by the user's hooks.)\n{added}");
         }
         close_open_calls(&mut self.history);
+        let id = match new {
+            Some(_) => self.ask_for(input, &added),
+            None => {
+                let id = self.session.turn("(went on)");
+                // An answer of the model comes last, so it needs a word to speak again.
+                if matches!(self.history.last(), Some(Message::Assistant { .. })) {
+                    self.push(Message::user("(Go on where you stopped.)"));
+                }
+                id
+            }
+        };
+        self.run_turn(input, &id, (began, usage, spent))
+    }
+
+    /// Adds the user's message to the conversation. Returns the id of the new turn.
+    fn ask_for(&mut self, input: &str, added: &str) -> String {
         let (text, mut images) = self.attach(input);
         let more = std::mem::take(&mut self.attached);
         images.extend(more.1);
@@ -457,7 +546,8 @@ impl Agent {
             text += &prompt::split_note(input);
         }
         self.tools.refresh_skills();
-        let new: Vec<_> = self.tools.skills().into_iter().filter(|s| !self.told.contains(&s.name)).collect();
+        let new: Vec<_> =
+            self.tools.skills().into_iter().filter(|s| !s.by_hand && !self.told.contains(&s.name)).collect();
         if !new.is_empty() {
             text += &prompt::skill_note(&new);
             self.told.extend(new.into_iter().map(|s| s.name));
@@ -465,8 +555,16 @@ impl Agent {
         let words = self.tools.redactor.clean(input);
         let id = self.session.turn(&words);
         self.asked.push(words);
-        self.push(Message::User { text: self.tools.redactor.clean(&(text + &added)), images });
+        self.push(Message::User { text: self.tools.redactor.clean(&(text + added)), images });
+        id
+    }
 
+    fn run_turn(
+        &mut self,
+        input: &str,
+        id: &str,
+        (began, usage, spent): (Instant, Usage, f64),
+    ) -> Result<Outcome> {
         // Saving the "before" state takes a moment in big projects, so it runs while the model thinks.
         let undo = self.undo.clone();
         let mut saving = undo.map(|u| std::thread::spawn(move || u.save()));
@@ -487,10 +585,11 @@ impl Agent {
         wait_for_save(&*self.tools.ui);
         let before = self.before.lock().unwrap().take();
         if let (Some(u), Some(b)) = (&self.undo, before) {
-            match u.finish(&b, &id, &one_line(input, 60)) {
+            match u.finish(&b, id, &one_line(input, 60)) {
                 Ok(files) => {
                     self.tools.touched.lock().unwrap().extend(files.iter().cloned());
-                    self.changed = files
+                    self.changed = files;
+                    self.name_changed_tests(u, &b);
                 }
                 Err(e) => self.notice(format!("This turn cannot be undone: {}", one_line(&e, 200))),
             }
@@ -501,10 +600,17 @@ impl Agent {
                 close_open_calls(&mut self.history);
                 Ok(Outcome::Stopped)
             }
-            Err(e) if e.can_retry() => Err(format!(
-                "{}. The conversation is saved. Say \"continue\" to go on where it stopped.",
-                e.message.trim_end_matches('.')
-            )),
+            Err(e) if e.can_retry() || e.kind == ErrorKind::Credit => {
+                let wait = e.retry_after.filter(|s| *s >= 60).map(|s| match s.div_ceil(60) {
+                    m @ ..120 => format!(" It should work again in about {m} minutes."),
+                    m => format!(" It should work again in about {} hours.", m.div_ceil(60)),
+                });
+                Err(format!(
+                    "{}.{} Nothing is lost: /continue in the app goes on where it stopped, also with another model.",
+                    e.message.trim_end_matches('.'),
+                    wait.unwrap_or_default()
+                ))
+            }
             Err(e) => Err(e.message),
             Ok(o) => Ok(o),
         };
@@ -535,6 +641,7 @@ impl Agent {
             edits: t.edits,
             failed_edits: t.failed_edits,
             checks: t.checks,
+            cache_lost: self.cache_lost.clone(),
         };
         crate::log::add(self.tools.brain.lock().unwrap().dir(), &e);
     }
@@ -565,7 +672,7 @@ impl Agent {
         let mut late = false;
         let mut repeats: HashMap<String, usize> = HashMap::new();
         let mut held = 0;
-        for _ in 0..MAX_STEPS {
+        for _ in 0..self.max_steps {
             self.tools.cancel.check()?;
             self.read_inbox();
             self.guard_spending().map_err(invalid)?;
@@ -595,12 +702,12 @@ impl Agent {
                     if self.tools.self_checked.load(Ordering::Relaxed) {
                         last_check = Some(true);
                     }
-                    if self.hook_goes_on(&mut held) {
+                    if last_check != Some(false) && self.look_again() || self.hook_goes_on(&mut held) {
                         continue;
                     }
                     return Ok(match last_check {
-                        Some(true) => Outcome::Passed,
-                        Some(false) => Outcome::Failing,
+                        Some(true) => self.passed(),
+                        Some(false) => self.failing(),
                         None => Outcome::Finished,
                     });
                 }
@@ -624,15 +731,16 @@ impl Agent {
                     continue;
                 }
                 if check.ok {
-                    if self.hook_goes_on(&mut held) {
+                    if self.look_again() || self.hook_goes_on(&mut held) {
                         continue;
                     }
-                    return Ok(Outcome::Passed);
+                    return Ok(self.passed());
                 }
                 rounds += 1;
+                self.failed = true;
                 if rounds > max_rounds {
                     self.notice(format!("The check still fails after {max_rounds} attempts."));
-                    return Ok(Outcome::Failing);
+                    return Ok(self.failing());
                 }
                 // The usual model is stuck, so a stronger one takes over.
                 if rounds == 2 && self.choice == "auto" {
@@ -679,11 +787,125 @@ impl Agent {
             }
             if stuck >= 5 {
                 self.notice("Stopped: the same step kept failing.");
-                return Ok(if last_check == Some(false) { Outcome::Failing } else { Outcome::Stopped });
+                return Ok(if last_check == Some(false) { self.failing() } else { Outcome::Stopped });
             }
         }
-        self.notice(format!("Stopped after {MAX_STEPS} steps. Say \"continue\" to go on."));
+        self.notice(format!("Stopped after {} steps. /continue goes on.", self.max_steps));
         Ok(Outcome::Stopped)
+    }
+
+    /// What a passing check means in this project.
+    fn passed(&self) -> Outcome {
+        if self.tools.builds { Outcome::Builds } else { Outcome::Passed }
+    }
+
+    /// The check fails at the end. If it passed before the second look sent the work back, the files go
+    /// back to that point: a repair must not leave things worse than they were.
+    fn failing(&mut self) -> Outcome {
+        let good = self.look.take().filter(|l| l.rounds > 0).map(|l| l.good);
+        let (Some(good), Some(undo)) = (good, self.undo.clone()) else { return Outcome::Failing };
+        let touched = self.tools.touched.lock().unwrap().clone();
+        match undo.put_back(&good, &touched) {
+            Ok(files) if !files.is_empty() => {
+                self.notice("The repair after the second look broke the check, so it was taken back.");
+                self.push(Message::user(format!(
+                    "(Touchdown put these files back to how they were when the check last passed: {})",
+                    files.join(", ")
+                )));
+                self.passed()
+            }
+            _ => Outcome::Failing,
+        }
+    }
+
+    /// Tells the user when tests that existed were changed: a check that was made easier proves less.
+    fn name_changed_tests(&self, undo: &Checkpoints, before: &str) {
+        // A helper's changes are looked at when everything is combined.
+        let Ok(now) = undo.save() else { return };
+        let list = undo.changed(before, &now).unwrap_or_default();
+        let old = list.into_iter().filter(|(kind, f)| *kind != 'A' && crate::results::is_test(f));
+        let old: Vec<String> = old.map(|x| x.1).collect();
+        if !old.is_empty() {
+            self.notice(format!("Existing tests were changed: {}. Look at these yourself.", some(&old)));
+        }
+    }
+
+    /// The second look at work that seems done. True if it sent the work back.
+    fn look_again(&mut self) -> bool {
+        let on = self.tools.router.config.read().unwrap().second_look;
+        if !on || self.tools.lead.is_some() || !self.tools.boxed || !self.tools.root.join(".git").exists() {
+            return false;
+        }
+        let before = self.before.lock().unwrap().clone();
+        let (Some(undo), Some(before)) = (self.undo.clone(), before) else { return false };
+        let Ok(now) = undo.save() else { return false };
+        // Its objections changed nothing in the files, so there is nothing new to look at.
+        if self.look.as_ref().is_some_and(|l| l.tests.is_none() || l.good == now) {
+            if self.look.as_ref().is_some_and(|l| l.rounds > 0) {
+                self.notice("The model kept its work as it is, although a test of the second look fails. Read its reason.");
+            }
+            return false;
+        }
+        let changed = undo.changed(&before, &now).unwrap_or_default();
+        let code = |f: &str| !crate::tools::is_prose(Path::new(f)) && !crate::results::is_test(f);
+        if !changed.iter().any(|c| code(&c.1)) {
+            return false;
+        }
+        let id = self.tools.next_id.fetch_add(1, Ordering::Relaxed);
+        let title = "Second look".to_string();
+        let ui = self.tools.ui.clone();
+        ui.event(Event::ToolStart { id, title: title.clone(), name: "look".into(), path: None });
+        let seen = self.look_at(id, &undo, &before, &now);
+        let end = |ok: bool, summary: String, output: String| {
+            ui.event(Event::ToolEnd { id, title, ok, summary, diff: vec![], output, change: None })
+        };
+        let rounds = self.look.as_ref().map_or(0, |l| l.rounds);
+        match seen {
+            Ok(Seen::Bad(failed, text)) => {
+                end(false, format!("{} fails", some(&failed)), text.clone());
+                if rounds >= 2 {
+                    self.notice(format!(
+                        "Still open after two repairs: {} from the second look fails.",
+                        some(&failed)
+                    ));
+                    return false;
+                }
+                if let Some(l) = &mut self.look {
+                    (l.rounds, l.good) = (rounds + 1, now);
+                }
+                self.push(Message::user(self.tools.redactor.clean(&text)));
+                return true;
+            }
+            Ok(Seen::Good(words)) => end(true, words, String::new()),
+            // It is an extra, so a problem in it never spoils the work.
+            Ok(Seen::Nothing(why)) | Err(why) => {
+                end(true, format!("nothing learned: {}", one_line(&why, 160)), String::new())
+            }
+        }
+        false
+    }
+
+    fn look_at(&mut self, id: u64, undo: &Checkpoints, before: &str, now: &str) -> Result<Seen> {
+        let root = self.tools.root.clone();
+        crate::git::check_settings(&root)?;
+        let mut place = Place::new(&root, &self.tools.router.home().0)?;
+        let commit = place.snapshot()?;
+        let tools = self.tools.clone();
+        let mut lead = tools.lead_for_helpers();
+        // It works in a copy and must not change its ways when the user changes the mode meanwhile.
+        lead.mode = Arc::new(RwLock::new(Mode::Auto));
+        let looker = Looker { tools: &tools, lead, cancel: &tools.cancel, id };
+        if self.look.is_none() {
+            let change = tools.redactor.clean(&undo.patch(before, now)?);
+            let tests = looker.write(&mut place, &commit, &change);
+            self.look = Some(Looked { tests: None, rounds: 0, good: now.into() });
+            let tests = tests?;
+            self.look.as_mut().unwrap().tests = tests;
+        }
+        let Some(tests) = self.look.as_ref().and_then(|l| l.tests.as_ref()) else {
+            return Ok(Seen::Nothing("no usable tests were written".into()));
+        };
+        looker.judge(tests, &mut place, &commit, &undo.old_files(before, now)?)
     }
 
     /// Lets a Stop hook send the agent back to work, at most three times in one turn.
@@ -739,6 +961,10 @@ impl Agent {
         }
     }
 
+    fn effort(&self) -> Option<Effort> {
+        self.tools.router.config.read().unwrap().effort.effort(self.failed)
+    }
+
     fn request(&self, t: &Target, patience: u64) -> Result<Reply, touchdown_models::Error> {
         let room = (t.context() / 4).clamp(2000, 16_000) as u32;
         let req = Request {
@@ -748,6 +974,8 @@ impl Agent {
             tools: &self.tools.specs,
             max_tokens: room,
             patience,
+            effort: self.effort(),
+            thread: &self.thread,
         };
         let ui = &self.tools.ui;
         let mut thinking = false;
@@ -793,10 +1021,16 @@ impl Agent {
                 let next = next.ok_or(e)?;
                 self.notice(format!("{} is not answering. Using {}.", short(&t.name()), short(&next.name())));
                 self.level = other;
-                self.request(&next, PATIENCE)?
+                let reply = self.request(&next, PATIENCE)?;
+                self.usage += reply.usage;
+                self.cost += next.info.cost(&reply.usage);
+                self.context_used = reply.usage.input + reply.usage.output;
+                self.note_cache(&next, &reply.usage);
+                return Ok(reply);
             }
             r => r?,
         };
+        self.note_cache(t, &reply.usage);
         self.usage += reply.usage;
         self.cost += t.info.cost(&reply.usage);
         self.context_used = reply.usage.input + reply.usage.output;
@@ -805,6 +1039,27 @@ impl Agent {
             self.notice("This model has no known price, so your spending limit does not cover it.");
         }
         Ok(reply)
+    }
+
+    /// Finds out why a provider did not use what it had kept, which makes a request dearer and slower.
+    fn note_cache(&mut self, t: &Target, u: &Usage) {
+        let (model, effort) = (t.name(), self.effort());
+        let old = self.kept.replace(Kept { model: model.clone(), effort, size: u.input, at: Instant::now() });
+        // Without one hit so far, the provider may not report any.
+        let Some(old) = old.filter(|o| o.size > 4000 && u.cached < o.size / 2 && self.usage.cached > 0)
+        else {
+            return;
+        };
+        self.cache_lost.push(
+            match () {
+                _ if old.model != model => "another model",
+                _ if u.input < old.size => "shortened conversation",
+                _ if old.effort != effort => "other effort",
+                _ if old.at.elapsed() > Duration::from_secs(300) => "long pause",
+                _ => "dropped by the provider",
+            }
+            .into(),
+        );
     }
 
     /// An estimate in tokens of everything that is sent.
@@ -837,6 +1092,7 @@ impl Agent {
             Why::Refused => (limit / 8).min(20_000),
         };
         let start = tail_start(&self.history, room.min(all / 2));
+        self.tools.forget_reads();
         // Old tool output is the bulk of a long conversation, and it can be read again.
         let mut small = self.history.clone();
         trim(&mut small[..start], 1_000);
@@ -938,9 +1194,19 @@ impl Agent {
             tools: &self.tools.specs,
             max_tokens: 8000,
             patience: PATIENCE,
+            effort: self.effort(),
+            thread: &self.thread,
         };
         self.tools.router.complete(t, &req, &self.tools.cancel, &mut |_| {})
     }
+}
+
+/// The command that checks a project: the user's own choice, its tests, or at least its build.
+pub fn check_of(brain: &Brain, root: &Path) -> Option<String> {
+    let set = std::fs::read_to_string(brain.dir().join("check")).ok();
+    set.or_else(|| touchdown_brain::check_command(root).or_else(|| touchdown_brain::build_command(root)))
+        .map(|c| c.trim().to_string())
+        .filter(|c| !c.is_empty())
 }
 
 /// Answers a question about the work without becoming part of it. Can run while the agent works.

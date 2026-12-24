@@ -14,6 +14,7 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 use touchdown_core::agent::{breakdown, side_question};
 use touchdown_core::config::Presets;
+use touchdown_core::config::Think;
 use touchdown_core::connect::{self, Connected, Field, Login};
 use touchdown_core::diff::{Change, DiffLine};
 use touchdown_core::fetch::{self, Found};
@@ -29,9 +30,11 @@ use touchdown_models::{Cancel, Kind, Message};
 
 const COMMANDS: &[(&str, &str)] = &[
     ("/model", "switch model"),
+    ("/effort", "how long the model thinks: auto, low, medium or high"),
     ("/login", "add a provider or key, or web search"),
     ("/diff", "everything that changed in this conversation"),
     ("/undo", "take back the last change"),
+    ("/continue", "go on after a stop, an error or a limit"),
     ("/rewind", "go back to an earlier message (esc esc)"),
     ("/btw", "ask something on the side: /btw why this file?"),
     ("/clear", "start a new conversation"),
@@ -1061,6 +1064,8 @@ impl<W: Write> App<W> {
                 format!("{} {}.", bold(&green("Touchdown.")), capital(&said))
             }
             Ok(Outcome::Finished) => "Done".into(),
+            // No tests, so nobody knows whether it does the right thing.
+            Ok(Outcome::Builds) => "Done. It builds; there are no tests to say more.".into(),
             Ok(Outcome::Failing) => yellow(
                 match self.v.goal.open() {
                     0 => "The check still fails".to_string(),
@@ -1324,8 +1329,10 @@ impl<W: Write> App<W> {
             self.waiting.push(format!("/{name} {args}"));
             return;
         }
-        let while_busy =
-            matches!(name, "help" | "cost" | "mode" | "skills" | "brain" | "btw" | "context" | "diff");
+        let while_busy = matches!(
+            name,
+            "help" | "cost" | "mode" | "effort" | "skills" | "brain" | "btw" | "context" | "diff"
+        );
         if self.v.busy.is_some() && !while_busy {
             return self.say(&dim("Wait for the current work, or press Esc to stop it."));
         }
@@ -1346,6 +1353,32 @@ impl<W: Write> App<W> {
             },
             "diff" => self.show_changes(args),
             "undo" => self.send(Job::Undo, "Undoing"),
+            "continue" => {
+                self.drop_crew();
+                self.v.goal.begin();
+                self.show_user("/continue");
+                self.send(Job::GoOn, "Thinking");
+            }
+            "effort" => {
+                if let Some(t) = Think::parse(args) {
+                    self.router.config.write().unwrap().effort = t;
+                } else if !args.is_empty() {
+                    return self.say(&dim("The choices are auto, low, medium and high."));
+                }
+                let now = self.router.config.read().unwrap().effort;
+                self.say(&dim(match now {
+                    Think::Auto => {
+                        "Effort auto: as the model does by itself, and high once the check has failed."
+                    }
+                    Think::Low => {
+                        "Effort low: quicker and cheaper. Models that have no such setting ignore it."
+                    }
+                    Think::Medium => "Effort medium. Models that have no such setting ignore it.",
+                    Think::High => {
+                        "Effort high: slower and dearer. Models that have no such setting ignore it."
+                    }
+                }));
+            }
             "rewind" => self.pick_point(),
             "btw" if args.is_empty() => {
                 self.say(&dim("Write the question after it: /btw why is this file so long?"))

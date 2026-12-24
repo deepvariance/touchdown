@@ -31,6 +31,8 @@ pub struct Entry {
     pub edits: u32,
     pub failed_edits: u32,
     pub checks: u32,
+    /// Why text that a provider had kept was paid in full again.
+    pub cache_lost: Vec<String>,
 }
 
 pub fn add(brain: &Path, e: &Entry) {
@@ -51,6 +53,14 @@ pub fn add(brain: &Path, e: &Entry) {
 pub fn read(brain: &Path) -> Vec<Entry> {
     let text = std::fs::read_to_string(brain.join(FILE)).unwrap_or_default();
     text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
+}
+
+/// How often the cache was lost, and why.
+fn lost(all: &[Entry]) -> String {
+    let mut why: std::collections::BTreeMap<&str, usize> = Default::default();
+    all.iter().flat_map(|e| &e.cache_lost).for_each(|w| *why.entry(w).or_default() += 1);
+    let list: Vec<String> = why.iter().map(|(w, n)| format!("{w} {n}")).collect();
+    if list.is_empty() { "never".into() } else { list.join(", ") }
 }
 
 /// What `touchdown stats` shows.
@@ -93,6 +103,7 @@ pub fn table(all: &[Entry]) -> String {
             format!("{:.1} for each request", sum(&|e| e.calls as f64) / all.len().max(1) as f64),
         ),
         ("Input from cache", share(sum(&|e| e.cached as f64), sum(&|e| e.input as f64))),
+        ("Cache lost", lost(all)),
         ("Edits that failed", share(sum(&|e| e.failed_edits as f64), sum(&|e| e.edits as f64))),
     ];
     rows.iter().map(|(k, v)| format!("{k:<18} {v}\n")).collect()

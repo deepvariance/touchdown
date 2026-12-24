@@ -30,6 +30,7 @@ impl Piece {
         let (ok, mut text) = match &self.result {
             Ok(Outcome::Passed) => (true, "check passed".to_string()),
             Ok(Outcome::Finished) => (true, "finished".into()),
+            Ok(Outcome::Builds) => (true, "it builds".into()),
             Ok(Outcome::Failing) => (false, "its check still fails".into()),
             Ok(Outcome::Stopped) => (false, "stopped".into()),
             Err(e) => (false, e.clone()),
@@ -61,7 +62,7 @@ pub struct Report {
 /// Folders git ignores but tests need; shared by link instead of installed again.
 const SHARED: &[&str] = &["node_modules", ".venv"];
 
-struct Place {
+pub(crate) struct Place {
     root: PathBuf,
     base: PathBuf,
     folders: Vec<PathBuf>,
@@ -73,7 +74,7 @@ struct Place {
 }
 
 impl Place {
-    fn new(root: &Path, home: &Path) -> Result<Place> {
+    pub(crate) fn new(root: &Path, home: &Path) -> Result<Place> {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let id = format!("{}-{}{n}", crate::session::now(), std::process::id());
@@ -99,7 +100,7 @@ impl Place {
 
     /// The project as it is now, with everything that is not committed yet, as a commit of its own.
     /// The user's branch and index stay as they are.
-    fn snapshot(&self) -> Result<String> {
+    pub(crate) fn snapshot(&self) -> Result<String> {
         let index = self.base.join("index");
         // Starting from the user's index saves reading every file again.
         let _ =
@@ -119,7 +120,8 @@ impl Place {
             None => run(&["commit-tree", &tree, "-m", "Before the helpers"]),
         }
     }
-    fn add(&mut self, name: &str, commit: &str) -> Result<PathBuf> {
+
+    pub(crate) fn add(&mut self, name: &str, commit: &str) -> Result<PathBuf> {
         let dir = self.base.join(name);
         git(&self.root, &["worktree", "add", "-q", "--detach", &dir.to_string_lossy(), commit])?;
         self.folders.push(dir.clone());
@@ -280,8 +282,7 @@ impl Work<'_> {
             p.changed = commit_all(place, dir, &self.tasks[i].1)?;
             if p.changed {
                 let commit = git(dir, &["rev-parse", "HEAD"])?;
-                let good =
-                    matches!(p.result, Ok(Outcome::Passed | Outcome::Finished)) && !self.cancel.is_stopped();
+                let good = p.result.as_ref().is_ok_and(|o| o.is_good()) && !self.cancel.is_stopped();
                 if good && self.merge(place, &total, &commit, &self.tasks[i].1)? {
                     merged.push(p.result.clone());
                 } else {
@@ -295,7 +296,7 @@ impl Work<'_> {
             return Ok((report, None, total));
         }
         // Pieces that work alone can still break each other. One alone was already checked as it is.
-        if merged[..] == [Ok(Outcome::Passed)] {
+        if matches!(merged[..], [Ok(Outcome::Passed | Outcome::Builds)]) {
             report.check = Some(true);
         } else {
             let mut a = self.agent(n, self.cancel, &total)?;
@@ -328,7 +329,7 @@ impl Work<'_> {
                     );
                     let done = a.turn(&ask);
                     commit_all(place, &total, "Fix problems after merging")?;
-                    ok = matches!(done, Ok(Outcome::Passed));
+                    ok = matches!(done, Ok(Outcome::Passed | Outcome::Builds));
                     if !ok && old.is_some() && matches!(done, Ok(Outcome::Failing | Outcome::Finished)) {
                         report.old_failure = a.tools.run_check().is_some_and(|c| nothing_new(&old, &c.text));
                     }
@@ -382,10 +383,7 @@ impl Work<'_> {
             std::fs::read_to_string(total.join(f))
                 .is_ok_and(|t| t.lines().any(|l| l.starts_with("<<<<<<< ") || l.starts_with(">>>>>>> ")))
         });
-        if !matches!(solved, Ok(Outcome::Passed | Outcome::Finished))
-            || marked
-            || !commit_all(place, total, &message)?
-        {
+        if !solved.is_ok_and(|o| o.is_good()) || marked || !commit_all(place, total, &message)? {
             return undo();
         }
         Ok(true)

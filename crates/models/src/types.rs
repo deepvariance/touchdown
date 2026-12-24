@@ -98,6 +98,29 @@ pub struct Request<'a> {
     /// How many seconds a busy server or a lost connection may cost before the request fails.
     /// 0 means the usual half minute.
     pub patience: u64,
+    /// How long the model may think. `None` leaves it to the provider.
+    pub effort: Option<Effort>,
+    /// The same for every request of one conversation, so that a provider finds what it kept from the
+    /// last one. Random, and says nothing about the user.
+    pub thread: &'a str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Effort {
+    Low,
+    Medium,
+    High,
+}
+
+impl Effort {
+    pub fn name(self) -> &'static str {
+        match self {
+            Effort::Low => "low",
+            Effort::Medium => "medium",
+            Effort::High => "high",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

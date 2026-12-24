@@ -271,7 +271,8 @@ fn falls_back_to_a_build() {
     put("package.json", r#"{"scripts":{"lint":"eslint .","build":"vite build","dev":"vite"}}"#);
     assert_eq!(build_command(&p).unwrap(), "npm run build");
     put("package.json", r#"{"scripts":{"build":"tsc --watch","lint":"eslint ."}}"#);
-    assert_eq!(build_command(&p).unwrap(), "npm run lint");
+    // A linter does not build anything, and old complaints would look like new failures.
+    assert_eq!(build_command(&p).unwrap(), "node_modules/.bin/tsc --noEmit");
     put("package.json", r#"{"scripts":{"build":"x","check-types":"tsc","type-check":"tsc"}}"#);
     put("bun.lock", "");
     assert_eq!(build_command(&p).unwrap(), "bun run type-check");

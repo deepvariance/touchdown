@@ -20,6 +20,8 @@ pub struct Checked {
     pub flaky: Vec<String>,
     /// The files that were tested, as an id of the undo store. Known only for runs that failed.
     pub tree: Option<String>,
+    /// How long the whole check took, the last time all of it ran.
+    pub seconds: f64,
 }
 
 /// What the agent learns from one run of the project's check.
@@ -57,6 +59,126 @@ pub fn only(line: &str, failed: &[String]) -> Option<String> {
         }
         _ => None,
     }
+}
+
+/// Whether a command the agent runs is the project's check, apart from how much it prints.
+pub fn same(check: &str, line: &str, root: &Path) -> bool {
+    let words = |l: &str| -> Vec<String> {
+        let here = format!("cd {} && ", root.display());
+        let l = l.trim();
+        let l = l.strip_prefix(&here).unwrap_or(l).trim_end_matches("2>&1").trim();
+        let quiet = |w: &&str| !matches!(*w, "-q" | "--quiet" | "-v" | "-vv" | "--verbose");
+        // `npm run test` is `npm test`.
+        let mut w: Vec<String> = l.split_whitespace().filter(quiet).map(String::from).collect();
+        if w.len() > 2 && matches!(w[0].as_str(), "npm" | "pnpm" | "yarn") && w[1] == "run" {
+            w.remove(1);
+        }
+        w
+    };
+    let odd = |l: &str| l.contains(['"', '\'']);
+    check.trim() == line.trim() || !odd(check) && !odd(line) && words(check) == words(line)
+}
+
+/// A test file, by the usual names.
+pub fn is_test(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let stem = name.split('.').next().unwrap_or(name);
+    let folder = path.split('/').rev().skip(1).any(|d| matches!(d, "tests" | "test" | "__tests__" | "spec"));
+    stem.starts_with("test_")
+        || ["_test", "_spec", "Test", "Tests"].iter().any(|e| stem.ends_with(e))
+        || name.contains(".test.")
+        || name.contains(".spec.")
+        || folder && !name.ends_with(".md")
+}
+
+/// The check for only what is close to `files`, where the test tool can do that. `tests` are the
+/// closest test files. A changed build file or shared setup can break anything, so then there is none.
+pub fn near(line: &str, root: &Path, files: &[String], tests: &[String]) -> Option<String> {
+    const SHARED: &[&str] = &[
+        "conftest.py",
+        "pytest.ini",
+        "pyproject.toml",
+        "setup.cfg",
+        "setup.py",
+        "tox.ini",
+        "Cargo.toml",
+        "Cargo.lock",
+        "build.rs",
+        "go.mod",
+        "go.sum",
+    ];
+    let name = |f: &str| f.rsplit('/').next().unwrap_or(f).to_string();
+    if files.is_empty() || files.iter().any(|f| SHARED.contains(&name(f).as_str())) {
+        return None;
+    }
+    let words: Vec<&str> = line.split_whitespace().collect();
+    if line.contains(|c: char| ";&|<>$`#()\\\n\"'".contains(c)) {
+        return None;
+    }
+    let mut parts: Vec<String> = match words[..] {
+        ["cargo", "test", ..] => {
+            let all = std::fs::read_to_string(root.join("Cargo.toml")).ok()?;
+            if !all.contains("[workspace]") || words[2..].iter().any(|w| !matches!(*w, "-q" | "--quiet")) {
+                return None;
+            }
+            let of = |f: &String| {
+                let dir = root
+                    .join(f)
+                    .ancestors()
+                    .skip(1)
+                    .take_while(|d| d.starts_with(root))
+                    .find_map(|d| std::fs::read_to_string(d.join("Cargo.toml")).ok())?;
+                let v: toml::Value = toml::from_str(&dir).ok()?;
+                Some(format!("-p {}", v.get("package")?.get("name")?.as_str()?))
+            };
+            // A file outside every package can matter to all of them.
+            files.iter().map(of).collect::<Option<_>>()?
+        }
+        ["go", "test", ref rest @ ..] if rest.contains(&"./...") => {
+            let mut dirs: Vec<String> = files
+                .iter()
+                .chain(tests)
+                .filter(|f| f.ends_with(".go"))
+                .map(|f| f.rsplit_once('/').map_or(".".into(), |(d, _)| format!("./{d}")))
+                .collect();
+            dirs.sort();
+            dirs.dedup();
+            let few = line.replace("./...", &dirs.join(" "));
+            return (!dirs.is_empty()).then_some(few);
+        }
+        _ => {
+            let at = words.iter().position(|w| *w == "pytest")?;
+            if words[at + 1..].iter().any(|w| !w.starts_with('-')) {
+                return None;
+            }
+            tests.iter().filter(|t| t.ends_with(".py")).map(|t| crate::text::quote(t)).collect()
+        }
+    };
+    parts.sort();
+    parts.dedup();
+    (!parts.is_empty()).then(|| format!("{line} {}", parts.join(" ")))
+}
+
+/// A fast check of the whole project that says one problem in each line.
+pub fn quick(root: &Path) -> Option<&'static str> {
+    let has = |f: &str| root.join(f).exists();
+    if has("Cargo.toml") {
+        Some("cargo check -q --message-format short")
+    } else if has("tsconfig.json") && has("node_modules/.bin/tsc") {
+        Some("node_modules/.bin/tsc --noEmit --pretty false")
+    } else {
+        has("go.mod").then_some("go vet ./...")
+    }
+}
+
+/// The lines that name a problem: without numbers, to know them again after lines moved, and whole.
+pub fn problems(text: &str) -> Vec<(String, String)> {
+    static PLACE: OnceLock<Regex> = OnceLock::new();
+    let place = PLACE.get_or_init(|| Regex::new(r"^\S*\.\w+[:(]\d+").expect("built-in pattern"));
+    text.lines()
+        .filter(|l| place.is_match(l) && !l.contains(": warning"))
+        .map(|l| (l.chars().filter(|c| !c.is_ascii_digit()).collect(), crate::text::one_line(l, 400)))
+        .collect()
 }
 
 fn number(re: &'static str, text: &str, cell: &'static OnceLock<Regex>) -> Option<u32> {
@@ -165,6 +287,73 @@ mod tests {
             assert_eq!(one(line, "a"), None, "{line}");
         }
         assert_eq!(only("pytest", &[]), None);
+    }
+
+    #[test]
+    fn knows_the_check_in_other_words() {
+        let root = Path::new("/work/app");
+        for (check, line) in [
+            ("cargo test -q", "cargo test"),
+            ("cargo test -q", "cd /work/app && cargo test 2>&1"),
+            ("npm test", "npm run test"),
+            ("python3 -m pytest -q", "python3 -m pytest -v"),
+        ] {
+            assert!(same(check, line, root), "{line}");
+        }
+        for (check, line) in [
+            ("cargo test -q", "cargo test login"),
+            ("cargo test -q", "cargo test | tail -5"),
+            ("cargo test -q", "cd sub && cargo test"),
+            ("npm test", "npm run test:unit"),
+            ("make test", "make"),
+        ] {
+            assert!(!same(check, line, root), "{line}");
+        }
+    }
+
+    #[test]
+    fn finds_the_closest_tests() {
+        let root = std::env::temp_dir().join(format!("td-near-{}", std::process::id()));
+        for (f, t) in [
+            ("Cargo.toml", "[workspace]\nmembers = [\"a\"]\n"),
+            ("a/Cargo.toml", "[package]\nname = \"first\"\n"),
+            ("a/src/lib.rs", ""),
+        ] {
+            std::fs::create_dir_all(root.join(f).parent().unwrap()).unwrap();
+            std::fs::write(root.join(f), t).unwrap();
+        }
+        let n = |line: &str, files: &[&str], tests: &[&str]| {
+            let v = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+            near(line, &root, &v(files), &v(tests))
+        };
+        assert_eq!(
+            n("cargo test -q", &["a/src/lib.rs", "a/src/x.rs"], &[]).unwrap(),
+            "cargo test -q -p first"
+        );
+        assert_eq!(n("cargo test -q", &["a/src/lib.rs", "README.md"], &[]), None);
+        assert_eq!(n("go test ./...", &["b/x.go", "main.go"], &[]).unwrap(), "go test . ./b");
+        let py = "python3 -m pytest -q";
+        assert_eq!(n(py, &["a.py"], &["tests/test_a.py"]).unwrap(), format!("{py} 'tests/test_a.py'"));
+        // Without a sure answer everything runs at once.
+        assert_eq!(n(py, &["a.py"], &[]), None);
+        assert_eq!(n(py, &["a.py", "tests/conftest.py"], &["tests/test_a.py"]), None);
+        assert_eq!(n("npm test", &["a.js"], &["a.test.js"]), None);
+        std::fs::remove_dir_all(&root).unwrap();
+        for t in ["tests/a.py", "a/test_x.py", "x_test.go", "src/a.test.ts", "src/FooTest.java"] {
+            assert!(is_test(t), "{t}");
+        }
+        for t in ["src/latest.py", "contest.js", "src/testing_tools.rs", "tests/README.md"] {
+            assert!(!is_test(t), "{t}");
+        }
+    }
+
+    #[test]
+    fn reads_problems() {
+        let p = problems(
+            "src/a.rs:3:5: error[E0308]: mismatched\nsrc/a.rs:1:1: warning: unused\nerror: could not compile\nsrc/b.ts(4,2): error TS2322: no\n",
+        );
+        assert_eq!(p.len(), 2);
+        assert_eq!(p[0].0, "src/a.rs::: error[E]: mismatched");
     }
 
     #[test]

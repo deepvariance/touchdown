@@ -42,8 +42,12 @@ pub(crate) fn body(r: &Request) -> Value {
             }
         }
     }
-    json!({"model": r.model, "instructions": r.system, "input": input, "stream": true, "store": false,
-           "include": ["reasoning.encrypted_content"]})
+    let mut b = json!({"model": r.model, "instructions": r.system, "input": input, "stream": true,
+           "store": false, "include": ["reasoning.encrypted_content"]});
+    if let Some(e) = r.effort {
+        b["reasoning"] = json!({"effort": e.name()});
+    }
+    b
 }
 
 #[derive(Default)]
@@ -100,7 +104,7 @@ impl Parser for Stream {
                 self.usage = Usage {
                     input: u["input_tokens"].as_u64().unwrap_or(0),
                     cached: u["input_tokens_details"]["cached_tokens"].as_u64().unwrap_or(0),
-                    cache_write: 0,
+                    cache_write: u["input_tokens_details"]["cache_write_tokens"].as_u64().unwrap_or(0),
                     output: u["output_tokens"].as_u64().unwrap_or(0),
                 };
                 self.cut_off = end == "response.incomplete";

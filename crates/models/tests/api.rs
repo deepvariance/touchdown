@@ -260,3 +260,74 @@ fn chatgpt_plan_format() {
     assert!(input[2].get("id").is_none() && input[2]["encrypted_content"] == "secret-thoughts");
     assert_eq!(input[4]["call_id"], input[5]["call_id"]);
 }
+
+#[test]
+fn effort_is_dropped_for_models_that_refuse_it() {
+    let refuses = |v: &serde_json::Value| match v["reasoning_effort"].is_string() {
+        true => Answer::Raw(400, r#"{"error":{"type":"invalid_request","message":"no"}}"#.into()),
+        false => Answer::text("fine"),
+    };
+    let f = Fake::with(refuses);
+    let m = [Message::user("hi")];
+    let req = Request {
+        model: "m",
+        messages: &m,
+        max_tokens: 10,
+        effort: Some(Effort::High),
+        ..Default::default()
+    };
+    for _ in 0..2 {
+        let r = f.provider().complete(&req, &Cancel::default(), &mut |_| {}).unwrap();
+        assert_eq!(r.text(), "fine");
+    }
+    let sent: Vec<bool> = f.chats().iter().map(|c| c["reasoning_effort"] == "high").collect();
+    assert_eq!(sent, [true, false, false], "asked once, then remembered");
+    // A request that is wrong in itself still fails, and says why.
+    let f = Fake::with(|_| Answer::Raw(400, r#"{"error":{"type":"invalid_request","message":"no"}}"#.into()));
+    assert!(f.provider().complete(&req, &Cancel::default(), &mut |_| {}).is_err());
+}
+
+#[test]
+fn every_service_gets_only_the_fields_it_knows() {
+    let ask = |id: &str, wire: Wire, model: &str| {
+        let f = Fake::new(vec![]);
+        let p = Provider { id: id.into(), wire, ..f.provider() };
+        let m = [
+            Message::user("hi"),
+            Message::Assistant {
+                text: "yes".into(),
+                reasoning: "hm".into(),
+                thinking: vec![],
+                calls: vec![],
+            },
+            Message::user("and?"),
+        ];
+        let req = Request {
+            model,
+            messages: &m,
+            max_tokens: 10,
+            effort: Some(Effort::Low),
+            thread: "t1",
+            ..Default::default()
+        };
+        p.complete(&req, &Cancel::default(), &mut |_| {}).unwrap();
+        f.chats().remove(0)
+    };
+    let v = ask("openai", Wire::OpenAi, "gpt");
+    assert_eq!((v["prompt_cache_key"].as_str(), v["reasoning_effort"].as_str()), (Some("t1"), Some("low")));
+    let v = ask("openrouter", Wire::OpenAi, "anthropic/claude");
+    assert_eq!((v["session_id"].as_str(), v["reasoning"]["effort"].as_str()), (Some("t1"), Some("low")));
+    assert!(v["cache_control"].is_object() && v["reasoning_effort"].is_null());
+    let v = ask("deepseek", Wire::OpenAi, "ds");
+    assert_eq!(v["messages"][2]["reasoning_content"], "hm", "DeepSeek refuses the request without it");
+    assert!(v["prompt_cache_key"].is_null());
+    let v = ask("groq", Wire::OpenAi, "g");
+    assert!(v["messages"][2]["reasoning_content"].is_null() && v["session_id"].is_null());
+    let v = ask("anthropic", Wire::Anthropic, "claude");
+    assert_eq!(v["output_config"]["effort"], "low");
+    for i in [0, 2] {
+        assert!(v["messages"][i]["content"][0]["cache_control"].is_object(), "both ends are marked: {v}");
+    }
+    let v = ask("chatgpt", Wire::Responses, "gpt");
+    assert_eq!(v["reasoning"]["effort"], "low");
+}

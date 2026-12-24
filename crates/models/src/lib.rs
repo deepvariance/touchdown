@@ -18,7 +18,7 @@ pub use catalog::{Catalog, Kind, ModelInfo};
 pub use http::{Cancel, Error, ErrorKind};
 pub use types::*;
 
-use std::sync::mpsc;
+use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 pub const TENSORFACTORY_URL: &str = "https://api.tensorfactory.ai/v1";
@@ -80,12 +80,30 @@ impl Provider {
     }
 
     /// Sends one request and streams the answer. Retries busy servers and dropped connections.
+    ///
+    /// Not every model takes an effort, and there is no common way to ask. So one that refuses the
+    /// request is asked again without it, and if that works, it is never sent to that model again.
     pub fn complete(
         &self,
         req: &Request,
         cancel: &Cancel,
         on: &mut dyn FnMut(Delta),
     ) -> Result<Reply, Error> {
+        static WITHOUT: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        let name = format!("{} {} {}", self.id, self.base_url, req.model);
+        let known = req.effort.is_some() && WITHOUT.lock().unwrap().contains(&name);
+        let plain = Request { effort: None, ..*req };
+        match self.patiently(if known { &plain } else { req }, cancel, on) {
+            Err(e) if e.kind == ErrorKind::Invalid && req.effort.is_some() && !known => {
+                let reply = self.patiently(&plain, cancel, on)?;
+                WITHOUT.lock().unwrap().push(name);
+                Ok(reply)
+            }
+            r => r,
+        }
+    }
+
+    fn patiently(&self, req: &Request, cancel: &Cancel, on: &mut dyn FnMut(Delta)) -> Result<Reply, Error> {
         let (mut attempt, mut waited) = (0, 0);
         let patience = if req.patience == 0 { 30 } else { req.patience };
         loop {

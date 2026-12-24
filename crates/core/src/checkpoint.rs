@@ -100,7 +100,40 @@ impl Checkpoints {
         Ok(self.changed(before, &after)?.into_iter().map(|c| c.1).collect())
     }
 
-    fn changed(&self, a: &str, b: &str) -> Result<Vec<(char, String)>> {
+    /// What the files that changed since `before` contained then. `None` for files that are new.
+    pub(crate) fn old_files(&self, before: &str, now: &str) -> Result<Vec<crate::look::Old>> {
+        let list = self.changed(before, now)?.into_iter();
+        list.map(|(kind, path)| {
+            let old = match kind {
+                'A' => None,
+                _ => Some(self.git(&["cat-file", "blob", &format!("{before}:{path}")])?),
+            };
+            Ok((path, old))
+        })
+        .collect()
+    }
+
+    /// The difference as text, for a model to read.
+    pub(crate) fn patch(&self, before: &str, now: &str) -> Result<String> {
+        let out = self.git(&["diff", "--no-color", "--no-ext-diff", "--no-textconv", before, now])?;
+        Ok(String::from_utf8_lossy(&out).into_owned())
+    }
+
+    /// Puts these files back to how they were at `then`. Returns the ones that were different.
+    pub(crate) fn put_back(&self, then: &str, only: &BTreeSet<String>) -> Result<Vec<String>> {
+        let now = self.save()?;
+        let mut done = vec![];
+        for (kind, path) in self.changed(then, &now)?.into_iter().filter(|c| only.contains(&c.1)) {
+            match kind {
+                'A' => fs::remove_file(self.root.join(&path)).map_err(|e| format!("{path}: {e}"))?,
+                _ => drop(self.git(&["checkout", then, "--", &path])?),
+            }
+            done.push(path);
+        }
+        Ok(done)
+    }
+
+    pub(crate) fn changed(&self, a: &str, b: &str) -> Result<Vec<(char, String)>> {
         let out = self.git(&["diff-tree", "-r", "-z", "--no-renames", "--name-status", a, b])?;
         let text = String::from_utf8_lossy(&out).into_owned();
         let parts: Vec<&str> = text.split('\0').filter(|s| !s.is_empty()).collect();

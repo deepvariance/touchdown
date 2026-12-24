@@ -11,6 +11,8 @@ pub struct Skill {
     pub name: String,
     pub description: String,
     pub folder: PathBuf,
+    /// Only the user starts it, so the model does not hear of it.
+    pub by_hand: bool,
 }
 
 /// Where projects keep skills, including folders used by other agents.
@@ -23,10 +25,14 @@ impl Skill {
         let mut name = folder.file_name()?.to_string_lossy().into_owned();
         let mut description = String::new();
         let mut in_description = false;
+        let mut by_hand = false;
         for line in head.lines() {
             let value = |v: &str| v.trim().trim_matches(['"', '\'']).to_string();
             if let Some(v) = line.strip_prefix("name:") {
                 name = value(v);
+                in_description = false;
+            } else if let Some(v) = line.strip_prefix("disable-model-invocation:") {
+                by_hand = value(v).eq_ignore_ascii_case("true");
                 in_description = false;
             } else if let Some(v) = line.strip_prefix("description:") {
                 description = value(v).trim_start_matches(['|', '>', '-']).trim().to_string();
@@ -47,6 +53,7 @@ impl Skill {
             name,
             description: crate::text::one_line(&description, 300),
             folder: folder.into(),
+            by_hand,
         })
     }
 

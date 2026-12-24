@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use touchdown_models::{Kind, Secret};
+use touchdown_models::{Effort, Kind, Secret};
 
 /// The user's settings folder.
 #[derive(Clone, Debug)]
@@ -210,6 +210,16 @@ pub struct Config {
     pub max_fix_rounds: u32,
     /// The check is stopped after this many minutes.
     pub check_minutes: f64,
+    /// How long models think.
+    #[serde(skip_serializing_if = "Think::is_auto")]
+    pub effort: Think,
+    /// A quick command after every edit, such as `cargo check -q --message-format short`, or `auto`.
+    /// The agent then sees new problems at once. Empty: off.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub edit_check: String,
+    /// When the check passes, a fresh conversation writes tests for the request and runs them.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub second_look: bool,
     pub presets: Presets,
     pub providers: BTreeMap<String, ProviderConfig>,
     #[serde(skip_serializing_if = "Rules::is_empty")]
@@ -222,6 +232,41 @@ pub struct Config {
     /// The panel beside the conversation, in windows that are wide enough.
     #[serde(skip_serializing_if = "Clone::clone")]
     pub panel: bool,
+}
+
+/// How long a model thinks before it answers. More is slower and costs more.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Think {
+    /// As the model does by itself, and longer once the check has failed.
+    #[default]
+    Auto,
+    Low,
+    Medium,
+    High,
+}
+
+impl Think {
+    fn is_auto(&self) -> bool {
+        *self == Think::Auto
+    }
+
+    pub fn parse(s: &str) -> Option<Think> {
+        [("auto", Think::Auto), ("low", Think::Low), ("medium", Think::Medium), ("high", Think::High)]
+            .into_iter()
+            .find(|x| x.0 == s)
+            .map(|x| x.1)
+    }
+
+    /// What to ask for. `failed`: the check failed in this turn.
+    pub fn effort(self, failed: bool) -> Option<Effort> {
+        match self {
+            Think::Auto => failed.then_some(Effort::High),
+            Think::Low => Some(Effort::Low),
+            Think::Medium => Some(Effort::Medium),
+            Think::High => Some(Effort::High),
+        }
+    }
 }
 
 /// Where web searches go.
@@ -250,6 +295,9 @@ impl Default for Config {
             spend_limit_usd: 5.0,
             max_fix_rounds: 8,
             check_minutes: 15.0,
+            effort: Think::Auto,
+            edit_check: String::new(),
+            second_look: false,
             presets: Presets::default(),
             providers: BTreeMap::new(),
             rules: Rules::default(),

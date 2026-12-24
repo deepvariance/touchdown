@@ -79,7 +79,7 @@ pub fn build_command(root: &Path) -> Option<String> {
     let has = |f: &str| root.join(f).exists();
     let text = fs::read_to_string(root.join("package.json")).unwrap_or_default();
     let package: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
-    for name in ["typecheck", "type-check", "check-types", "build", "lint"] {
+    for name in ["typecheck", "type-check", "check-types", "build"] {
         // A script that keeps watching never ends.
         let usable =
             |s: &&str| !s.trim().is_empty() && !s.split_whitespace().any(|w| w == "--watch" || w == "-w");

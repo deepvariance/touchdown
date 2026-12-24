@@ -294,6 +294,7 @@ pub fn doctor(router: &Router, dir: &Path) -> Res {
     if let Ok(r) = project_root(dir) {
         line(
             touchdown_brain::check_command(&r)
+                .or_else(|| touchdown_brain::build_command(&r))
                 .ok_or("none found; set one with touchdown check \"npm test\"".into()),
             "check command",
             false,

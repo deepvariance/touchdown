@@ -24,10 +24,11 @@ pub(crate) fn body(p: &Provider, r: &Request) -> Value {
                                "function": {"name": c.name, "arguments": valid_args(&c.arguments)}})
                     })
                     .collect();
-                // Some thinking models lose their place between tool calls without this.
-                if p.is_tensorfactory() && !reasoning.is_empty() {
-                    v["reasoning_content"] = json!(reasoning);
-                }
+            }
+            // Some thinking models lose their place between tool calls without this. DeepSeek even
+            // refuses the request.
+            if !reasoning.is_empty() && (p.is_tensorfactory() && !calls.is_empty() || p.id == "deepseek") {
+                v["reasoning_content"] = json!(reasoning);
             }
             v
         }
@@ -47,6 +48,26 @@ pub(crate) fn body(p: &Provider, r: &Request) -> Value {
                     {"name": t.name, "description": t.description, "parameters": t.schema}})
             })
             .collect();
+    }
+    // Only for services that document these fields; others may refuse what they do not know.
+    match p.id.as_str() {
+        "openai" if !r.thread.is_empty() => b["prompt_cache_key"] = r.thread.into(),
+        "openrouter" => {
+            // Keeps a conversation on the server that has it cached.
+            if !r.thread.is_empty() {
+                b["session_id"] = r.thread.into();
+            }
+            if r.model.starts_with("anthropic/") {
+                b["cache_control"] = json!({"type": "ephemeral"});
+            }
+        }
+        _ => {}
+    }
+    if let Some(e) = r.effort {
+        match p.id.as_str() {
+            "openrouter" => b["reasoning"] = json!({"effort": e.name()}),
+            _ => b["reasoning_effort"] = e.name().into(),
+        }
     }
     b
 }
@@ -88,7 +109,7 @@ impl Parser for Stream {
             self.usage = Usage {
                 input: u["prompt_tokens"].as_u64().unwrap_or(0),
                 cached,
-                cache_write: 0,
+                cache_write: u["prompt_tokens_details"]["cache_write_tokens"].as_u64().unwrap_or(0),
                 output: u["completion_tokens"].as_u64().unwrap_or(0),
             };
         }

@@ -280,8 +280,7 @@ fn start(raw: Vec<String>) -> Res {
                 Some(c) => Some(c.to_string()),
                 None => {
                     let b = Brain::open(&root, &home.0).map_err(|e| e.to_string())?;
-                    let set = std::fs::read_to_string(b.dir().join("check")).ok();
-                    set.or_else(|| touchdown_brain::check_command(&root))
+                    touchdown_core::agent::check_of(&b, &root)
                 }
             };
             let check =
@@ -342,10 +341,9 @@ fn start(raw: Vec<String>) -> Res {
             let b = Brain::open(&root, &home.0).map_err(|e| e.to_string())?;
             let path = b.dir().join("check");
             if a.words.is_empty() {
-                let set = std::fs::read_to_string(&path).ok();
                 println!(
                     "{}",
-                    set.or_else(|| touchdown_brain::check_command(&root))
+                    touchdown_core::agent::check_of(&b, &root)
                         .unwrap_or("No check command found. Set one: touchdown check \"npm test\"".into())
                 );
             } else {
@@ -491,6 +489,7 @@ fn work(router: Arc<Router>, mut o: Options, a: &Args, since: std::time::Instant
         let word = match &r {
             Ok(Outcome::Passed) => green("✓ Check passed"),
             Ok(Outcome::Finished) => "Done".into(),
+            Ok(Outcome::Builds) => "Done. It builds; there are no tests to say more".into(),
             Ok(Outcome::Failing) => red("The check still fails"),
             Ok(Outcome::Stopped) => "Stopped".into(),
             Err(_) => red("Error"),
@@ -506,7 +505,7 @@ fn work(router: Arc<Router>, mut o: Options, a: &Args, since: std::time::Instant
         );
     }
     Ok(match r? {
-        Outcome::Passed | Outcome::Finished => ExitCode::SUCCESS,
+        Outcome::Passed | Outcome::Finished | Outcome::Builds => ExitCode::SUCCESS,
         Outcome::Failing => ExitCode::from(2),
         Outcome::Stopped => ExitCode::from(130),
     })

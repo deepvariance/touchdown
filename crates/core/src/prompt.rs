@@ -27,6 +27,8 @@ pub(crate) struct Parts<'a> {
     pub root: &'a Path,
     pub brief: &'a str,
     pub check: Option<&'a str>,
+    /// The check only builds the project.
+    pub builds: bool,
     pub skills: &'a [Skill],
     pub sandbox: bool,
     pub media: bool,
@@ -53,6 +55,9 @@ pub(crate) fn system(p: &Parts) -> String {
         std::env::consts::ARCH
     );
     s += &match p.check {
+        Some(c) if p.builds => format!(
+            "There are no tests here. This runs automatically after edits and shows only whether the project builds: {c}\nVerify what your change does by running it.\n"
+        ),
         Some(c) => format!("Check command, run automatically after edits: {c}\n"),
         None => "No check command was found. Verify your work by running it.\n".into(),
     };
@@ -69,9 +74,10 @@ pub(crate) fn system(p: &Parts) -> String {
         room -= part.len();
         s += &format!("\nInstructions from {name}:\n{part}\n");
     }
-    if !p.skills.is_empty() {
+    let skills: Vec<&Skill> = p.skills.iter().filter(|k| !k.by_hand).collect();
+    if !skills.is_empty() {
         s += "\nSkills. When one fits the task, load it with the skill tool before starting:\n";
-        for k in p.skills {
+        for k in skills {
             s += &format!("- {}: {}\n", k.name, k.description);
         }
     }

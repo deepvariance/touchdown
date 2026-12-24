@@ -822,3 +822,262 @@ fn running_out_of_time_is_no_failure() {
     assert!(heard(&b, 2).contains("That is no failure"), "{}", heard(&b, 2));
     assert_eq!(b.read("runs.log"), "all\n", "not run again");
 }
+
+#[test]
+fn a_failed_edit_shows_the_closest_text() {
+    let b = Bed::script(
+        &[("a.py", "def total(items, tax):\n    return sum(items) * tax\n\n\nx = 1\nx = 1\n")],
+        vec![
+            edit("a.py", "def total(items):\n    return sum(items)\n", "pass"),
+            edit("a.py", "x = 1", "x = 2"),
+            Reply::text("ok"),
+        ],
+    );
+    b.agent().turn("change it").unwrap();
+    let r = b.tool_results();
+    assert!(r[0].contains("1\tdef total(items, tax):\n2\t    return sum(items) * tax"), "{}", r[0]);
+    assert!(r[1].contains("2 times in a.py, on lines 5, 6"), "{}", r[1]);
+}
+
+#[test]
+fn a_file_that_did_not_change_is_not_sent_again() {
+    let long = "a line of text that takes some room\n".repeat(100);
+    let read = || Reply::call("read_file", json!({"path": "a.txt"}));
+    let b = Bed::script(
+        &[("a.txt", &long)],
+        vec![
+            read(),
+            read(),
+            read(),
+            edit(
+                "a.txt",
+                &format!("{}\n", "a line of text that takes some room\n".repeat(99)).trim_end(),
+                "short",
+            ),
+            read(),
+            Reply::text("ok"),
+        ],
+    );
+    let mut a = b.agent();
+    a.turn("look").unwrap();
+    let r = b.tool_results();
+    assert!(r[1].contains("has not changed since you read") && r[1].len() < 200, "{}", r[1]);
+    assert_eq!(r[2], r[0], "a model that insists gets it");
+    assert!(r[4].contains("short"), "a changed file is always sent: {}", r[4]);
+}
+
+#[test]
+fn effort_goes_up_after_a_failure() {
+    let b = Bed::script(
+        &calc(),
+        vec![
+            edit("calc.py", "a - b", "a * b + 1"),
+            Reply::text("Fixed."),
+            edit("calc.py", "a * b + 1", "a + b"),
+            Reply::text("Now."),
+            Reply::text("Hello."),
+        ],
+    );
+    let mut a = b.agent();
+    assert_eq!(a.turn("fix add").unwrap(), Outcome::Passed);
+    a.turn("hello").unwrap();
+    let e: Vec<_> = b.chats().iter().map(|c| c["reasoning_effort"].as_str().map(String::from)).collect();
+    let high = Some("high".to_string());
+    assert_eq!(e, [None, None, high.clone(), high, None]);
+    b.router.config.write().unwrap().effort = touchdown_core::config::Think::Low;
+    a.turn("hello again").unwrap();
+    assert_eq!(b.chats().last().unwrap()["reasoning_effort"], "low");
+}
+
+#[test]
+fn a_project_without_tests_is_built_but_never_called_tested() {
+    if std::process::Command::new("make").arg("--version").output().is_err() {
+        return;
+    }
+    let files =
+        [("Makefile", "build:\n\t@grep -q good a.cfg || (echo a.cfg is bad; exit 1)\n"), ("a.cfg", "good\n")];
+    let b = Bed::script(
+        &files,
+        vec![
+            edit("a.cfg", "good", "bad"),
+            Reply::text("Done."),
+            edit("a.cfg", "bad", "good again"),
+            Reply::text("Done."),
+        ],
+    );
+    let mut a = b.agent();
+    assert!(a.tools.builds);
+    assert_eq!(a.turn("change it").unwrap(), Outcome::Builds);
+    assert!(heard(&b, 2).contains("a.cfg is bad"), "{}", heard(&b, 2));
+    assert!(b.chats()[0]["messages"][0]["content"].as_str().unwrap().contains("There are no tests here"));
+}
+
+#[test]
+fn goes_on_after_a_limit_without_a_new_message() {
+    let limit = r#"{"error":{"type":"insufficient_quota","message":"Limit reached.","retry_after_s":7200}}"#;
+    let b = Bed::script(
+        &[("a.txt", "one\n")],
+        vec![edit("a.txt", "one", "two"), Reply::Raw(429, limit.into()), Reply::text("All done.")],
+    );
+    let mut a = b.agent();
+    assert!(a.go_on().is_err());
+    let e = a.turn("change it").unwrap_err();
+    assert!(e.contains("/continue") && e.contains("about 2 hours"), "{e}");
+    assert_eq!(a.go_on().unwrap(), Outcome::Finished);
+    let chats = b.chats();
+    assert_eq!(chats[1]["messages"], chats[2]["messages"], "the model never hears of the break");
+    a.undo().unwrap();
+    assert_eq!(b.read("a.txt"), "one\n");
+}
+
+#[test]
+fn slow_checks_start_with_the_closest_tests() {
+    let (b, mut a) = pytest("real", vec![edit("a.py", "one", "ok"), Reply::text("Done.")]);
+    fs::write(b.project.join("test_a.py"), "from a import price_of\n").unwrap();
+    fs::write(b.project.join("a.py"), "def price_of(): return 'one'\n").unwrap();
+    let last = touchdown_core::results::Checked { ok: true, seconds: 60.0, ..Default::default() };
+    last.save(a.tools.brain.lock().unwrap().dir()).unwrap();
+    a = b.agent_with(|o| o.check = a.tools.check.clone());
+    assert_eq!(a.turn("change it").unwrap(), Outcome::Passed);
+    let log = b.read("runs.log");
+    assert_eq!(log.lines().last(), Some("all"), "the whole check always has the last word: {log}");
+    assert!(log.lines().count() == 2, "{log}");
+}
+
+/// The first model says it is done; the second look then writes `test` and says how to run it.
+fn looked(test: &'static str, main: Vec<Reply>) -> (Bed, Agent) {
+    let mut main = main.into_iter();
+    let mut wrote = false;
+    let b = Bed::new(&calc(), move |v| {
+        if !v["messages"].to_string().contains("Somebody made this change for it") {
+            return main.next().unwrap_or(Reply::text("done"));
+        }
+        if std::mem::replace(&mut wrote, true) {
+            return Reply::text("Two tests.\nRun: `python3 -m unittest -v test_new`");
+        }
+        Reply::call("write_file", json!({"path": "test_new.py", "content": test}))
+    });
+    git(&b.project, &["add", "."]);
+    git(&b.project, &["commit", "-qm", "start"]);
+    b.router.config.write().unwrap().second_look = true;
+    let a = b.agent();
+    (b, a)
+}
+
+fn said(b: &Bed, part: &str) -> bool {
+    let events = b.ui.events.lock().unwrap();
+    events.iter().any(|e| match e {
+        Event::Notice(n) => n.contains(part),
+        Event::ToolEnd { title, summary, .. } => title == "Second look" && summary.contains(part),
+        _ => false,
+    })
+}
+
+const MORE: &str = "import unittest\nfrom calc import add\nclass N(unittest.TestCase):\n    def test_negative(self): self.assertEqual(add(-1, 1), 0)\n    def test_three(self): self.assertEqual(add(1, 2), 3)\n";
+
+#[test]
+fn the_second_look_finds_what_the_check_misses() {
+    if !touchdown_core::sandbox::available() {
+        return;
+    }
+    // 2 * 2 is 4 too, so the project's own test is happy.
+    let main = vec![
+        edit("calc.py", "a - b", "a * b"),
+        Reply::text("Fixed."),
+        edit("calc.py", "a * b", "a + b"),
+        Reply::text("Now really."),
+    ];
+    let (b, mut a) = looked(MORE, main);
+    assert_eq!(a.turn("fix add").unwrap(), Outcome::Passed);
+    assert!(b.read("calc.py").contains("a + b"));
+    let told = b.chats().iter().rev().find_map(|c| {
+        let m = c["messages"].to_string();
+        m.contains("Second look, not written by the user").then_some(m)
+    });
+    assert!(told.is_some_and(|t| t.contains("test_negative") && t.contains("def test_three")));
+    assert!(said(&b, "new tests pass, and failed on the code as it was"));
+    assert!(!b.project.join("test_new.py").exists(), "its tests stay out of the project");
+}
+
+#[test]
+fn a_broken_test_never_reopens_the_work() {
+    if !touchdown_core::sandbox::available() {
+        return;
+    }
+    let main = vec![edit("calc.py", "a - b", "a + b"), Reply::text("Fixed.")];
+    let (b, mut a) = looked("import nothing_like_this\n", main);
+    assert_eq!(a.turn("fix add").unwrap(), Outcome::Passed);
+    assert!(said(&b, "nothing learned") || said(&b, "fails"), "it is said");
+    assert!(b.read("calc.py").contains("a + b"));
+}
+
+#[test]
+fn a_repair_that_breaks_the_check_is_taken_back() {
+    if !touchdown_core::sandbox::available() {
+        return;
+    }
+    let main = vec![
+        edit("calc.py", "a - b", "a * b"),
+        Reply::text("Fixed."),
+        edit("calc.py", "a * b", "0"),
+        Reply::text("Now?"),
+    ];
+    let (b, mut a) = looked(MORE, main);
+    b.router.config.write().unwrap().max_fix_rounds = 0;
+    assert_eq!(a.turn("fix add").unwrap(), Outcome::Passed);
+    assert!(b.read("calc.py").contains("a * b"), "{}", b.read("calc.py"));
+    assert!(said(&b, "was taken back"));
+}
+
+#[test]
+fn changed_tests_are_named() {
+    let b = Bed::script(
+        &calc(),
+        vec![edit("test_calc.py", "add(2, 2), 4", "add(2, 2), 0"), Reply::text("Passes now.")],
+    );
+    assert_eq!(b.agent().turn("fix add").unwrap(), Outcome::Passed);
+    assert!(said(&b, "Existing tests were changed: test_calc.py"));
+}
+
+#[test]
+fn a_quick_check_after_edits_reports_only_what_is_new() {
+    if !touchdown_core::sandbox::available() {
+        return;
+    }
+    let b = Bed::script(
+        &[("a.txt", "one\n"), ("old.txt", "x\n")],
+        vec![edit("a.txt", "one", "bad"), edit("a.txt", "bad", "bad\nmore"), Reply::text("ok")],
+    );
+    b.router.config.write().unwrap().edit_check =
+        "echo 'old.txt:1:1: error: old'; grep -n bad a.txt | sed 's/^/a.txt:/;s/:bad/:1: error: bad word/'; exit 1".into();
+    b.agent().turn("change it").unwrap();
+    let r = b.tool_results();
+    assert!(r[0].contains("a.txt:1:1: error: bad word") && !r[0].contains("old.txt"), "{}", r[0]);
+    assert!(!r[1].contains("bad word"), "known already: {}", r[1]);
+}
+
+#[test]
+fn some_skills_wait_for_the_user() {
+    let b = Bed::script(
+        &[("a.txt", "x")],
+        vec![
+            Reply::call("skill", json!({"name": "deploy"})),
+            Reply::text("no"),
+            Reply::call("skill", json!({"name": "deploy"})),
+            Reply::text("yes"),
+        ],
+    );
+    let dir = b.home.path("skills/deploy");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("SKILL.md"),
+        "---\nname: deploy\ndescription: Ships it\ndisable-model-invocation: true\n---\nPush the button.\n",
+    )
+    .unwrap();
+    let mut a = b.agent();
+    a.turn("hello").unwrap();
+    assert!(!b.chats()[0].to_string().contains("Ships it"), "the model does not hear of it");
+    assert!(b.tool_results()[0].contains("only the user can start"));
+    a.turn("Use the skill `deploy`. ").unwrap();
+    assert!(b.tool_results()[1].contains("Push the button"));
+}

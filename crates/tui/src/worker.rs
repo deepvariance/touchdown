@@ -64,6 +64,8 @@ pub enum Job {
     Undo,
     Clear,
     Shorten,
+    /// Go on without a new message.
+    GoOn,
     /// Before this message; true when files go back too.
     Rewind(String, bool),
     Resume(String),
@@ -138,7 +140,7 @@ fn facts(a: &Agent) -> Facts {
     let brain = a.tools.brain.lock().unwrap();
     let mut old = Session::list(brain.dir());
     old.retain(|s| s.id != a.session_id());
-    Facts::new(a.root(), &brain, a.tools.check.clone(), &old)
+    Facts::new(a.root(), &brain, a.tools.check.clone().filter(|_| !a.tools.builds), &old)
 }
 
 /// Works out what to suggest. Git may take a moment in a big project, so nobody waits for it.
@@ -166,8 +168,11 @@ pub fn spawn(router: Arc<Router>, o: Options, cancel: Cancel, tx: mpsc::Sender<M
         offer(&agent, &tx);
         for job in rx {
             let answer = match job {
-                Job::Turn(text) => {
-                    let mut r = agent.turn(&text);
+                job @ (Job::Turn(_) | Job::GoOn) => {
+                    let mut r = match &job {
+                        Job::Turn(text) => agent.turn(text),
+                        _ => agent.go_on(),
+                    };
                     // Typed in the last moment of the turn, after the agent had stopped reading.
                     loop {
                         let late: Vec<String> = agent.inbox.lock().unwrap().drain(..).collect();

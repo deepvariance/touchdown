@@ -4,6 +4,7 @@ use crate::agent::Lead;
 use crate::checkpoint::Checkpoints;
 use crate::config::Mode;
 use crate::diff::{DiffLine, counts, diff};
+use crate::edit::{loose_replace, not_found, places};
 use crate::hooks::Hooks;
 use crate::redact::{Redactor, is_secret_file, secret_env};
 use crate::results::{Check, Checked};
@@ -47,6 +48,8 @@ pub struct Tools {
     pub servers: Vec<mcp::Server>,
     pub plugins: Vec<plugins::Plugin>,
     pub check: Option<String>,
+    /// The check only builds the project, because it has no tests.
+    pub builds: bool,
     pub undo: Option<Arc<Checkpoints>>,
     pub specs: Vec<ToolSpec>,
     /// What the user asked for in this turn; the judge sees this and nothing the model read.
@@ -71,23 +74,29 @@ pub struct Tools {
     pub lead: Option<String>,
     /// The model or preset of the agent, for its helpers.
     pub choice: Mutex<String>,
-    rules: Rules,
+    pub(crate) rules: Rules,
     protected: Protected,
     /// `protected` as places on disk, for the sandbox.
     locked: Vec<PathBuf>,
     /// Addresses the search service returned; the agent may open exactly these.
     found: Mutex<HashSet<String>>,
     seen: Mutex<HashMap<PathBuf, u64>>,
+    /// Parts of files that are in the conversation word for word: file, first line, number of lines.
+    shown: Mutex<HashMap<(PathBuf, usize, usize), u64>>,
+    /// Problems that the quick check after edits has reported. `None` before its first run.
+    problems: Mutex<Option<HashSet<String>>>,
+    /// How many seconds the whole check took last time.
+    whole: Mutex<f64>,
     always: Mutex<HashSet<String>>,
     /// The user's own folder, if `root` is a copy of it.
     base: PathBuf,
     /// Commands can run in a sandbox.
-    boxed: bool,
+    pub(crate) boxed: bool,
     /// The user's answer to running the check without one.
     open_check: Mutex<Option<bool>>,
     /// The conversation contains text from web pages or tool servers.
     pub outside: AtomicBool,
-    next_id: AtomicU64,
+    pub(crate) next_id: AtomicU64,
 }
 
 /// What this request did so far.
@@ -304,6 +313,7 @@ pub struct Setup {
     pub servers: Vec<mcp::Server>,
     pub plugins: Vec<plugins::Plugin>,
     pub check: Option<String>,
+    pub builds: bool,
     pub undo: Option<Arc<Checkpoints>>,
     pub media: bool,
     pub hooks: Hooks,
@@ -334,6 +344,7 @@ impl Tools {
         let protected = Protected::new(&s.root, &s.rules.protect)?;
         let locked = protected.list(&s.rules.protect, s.brain.map().paths());
         let last = Checked::load(s.brain.dir());
+        let whole = last.as_ref().map_or(0.0, |c| c.seconds);
         let runs = last.and_then(|c| Some((c.tree?, c.failed))).into_iter().collect();
         Ok(Tools {
             specs: specs(
@@ -357,6 +368,7 @@ impl Tools {
             servers: s.servers,
             plugins: s.plugins,
             check: s.check,
+            builds: s.builds,
             undo: s.undo,
             request: Default::default(),
             unchecked: Default::default(),
@@ -373,6 +385,9 @@ impl Tools {
             locked,
             found: Default::default(),
             seen: Default::default(),
+            shown: Default::default(),
+            problems: Default::default(),
+            whole: whole.into(),
             always: Default::default(),
             base: s.base,
             boxed: s.boxed,
@@ -410,7 +425,53 @@ impl Tools {
                 i += 1;
             }
         }
+        let edited =
+            |(c, d): &(&ToolCall, &Done)| d.ok && matches!(c.name.as_str(), "edit_file" | "write_file");
+        if let Some(at) = calls.iter().zip(&results).rposition(|x| edited(&x))
+            && let Some(new) = self.quick_problems()
+        {
+            results[at].text += &format!("\n(New problems found by a quick check:)\n{new}");
+        }
         results
+    }
+
+    /// Runs the user's quick check after edits, if there is one. Returns only problems that are new.
+    fn quick_problems(&self) -> Option<String> {
+        let set = self.router.config.read().unwrap().edit_check.clone();
+        let line = match set.as_str() {
+            "" => return None,
+            "auto" => crate::results::quick(&self.root)?.to_string(),
+            l => l.to_string(),
+        };
+        if !self.boxed || self.cancel.is_stopped() {
+            return None;
+        }
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let o = self.execute(id, &line, How { boxed: true, ..How::default() }, 30).ok()?;
+        if o.timed_out {
+            return None;
+        }
+        let all = if o.code == Some(0) { vec![] } else { crate::results::problems(&shell::plain(&o.text)) };
+        let mut known = self.problems.lock().unwrap();
+        let touched = self.touched.lock().unwrap();
+        let new: Vec<&String> = all
+            .iter()
+            .filter(|(bare, full)| match &*known {
+                Some(k) => !k.contains(bare),
+                // Nobody knows what was wrong before the first edit, so only the edited files count.
+                None => touched.iter().any(|t| full.contains(t.as_str())),
+            })
+            .map(|x| &x.1)
+            .take(10)
+            .collect();
+        let text = new.into_iter().cloned().collect::<Vec<_>>().join("\n");
+        *known = Some(all.into_iter().map(|x| x.0).collect());
+        (!text.is_empty()).then(|| self.redactor.clean(&text))
+    }
+
+    /// The conversation lost some of its text, so a file must be sent again when it is asked for.
+    pub fn forget_reads(&self) {
+        self.shown.lock().unwrap().clear();
     }
 
     fn only_reads(&self, name: &str) -> bool {
@@ -603,6 +664,10 @@ impl Tools {
                     .into_iter()
                     .find(|s| s.name == name)
                     .ok_or_else(|| format!("no skill `{name}`"))?;
+                let request = self.request.lock().unwrap().clone();
+                if s.by_hand && !names_skill(&request, name) {
+                    return Err(format!("only the user can start the skill `{name}`, with /{name}"));
+                }
                 out(s.load(a["arguments"].as_str().unwrap_or(""))?, "loaded")
             }
             "add_skill" => self.add_skill(a),
@@ -841,7 +906,7 @@ impl Tools {
         if bytes[..bytes.len().min(4096)].contains(&0) {
             return Err(format!("{p} is a binary file of {} bytes", bytes.len()));
         }
-        self.seen.lock().unwrap().insert(full, hash(&bytes));
+        self.seen.lock().unwrap().insert(full.clone(), hash(&bytes));
         let text = String::from_utf8_lossy(&bytes);
         let total = text.lines().count();
         let first = number(a, "offset").unwrap_or(1).max(1) as usize;
@@ -863,6 +928,17 @@ impl Tools {
         } else if last < total {
             s += &format!("({total} lines in total; continue with offset {})\n", last + 1);
         }
+        // Said once. A model that asks again really wants to see it.
+        let key = (full, first, limit);
+        let mut shown = self.shown.lock().unwrap();
+        if s.len() > 1500 && shown.remove(&key) == Some(hash(&bytes)) {
+            return out(
+                format!("{p} has not changed since you read this part. It is in the conversation above."),
+                "unchanged",
+            );
+        }
+        shown.insert(key, hash(&bytes));
+        drop(shown);
         out(
             s,
             if first > 1 || last < total {
@@ -922,8 +998,10 @@ impl Tools {
             0 => loose_replace(&text, &old, &new).ok_or_else(|| not_found(p, &text, &old))?,
             _ if truthy(a, "all") => text.replace(&old, &new),
             n => {
+                let at: Vec<String> = places(&text, &old).iter().take(20).map(usize::to_string).collect();
                 return Err(format!(
-                    "`old` appears {n} times in {p}. Add more surrounding lines, or set `all`."
+                    "`old` appears {n} times in {p}, on lines {}. Add more surrounding lines, or set `all`.",
+                    at.join(", ")
                 ));
             }
         };
@@ -986,7 +1064,12 @@ impl Tools {
     /// Names the tests that use what this file defines, so the model can run just those.
     fn tests_of(&self, full: &Path) -> String {
         let Ok(rel) = full.strip_prefix(&self.root) else { return String::new() };
-        let list = self.brain.lock().unwrap().tests_for(&rel.to_string_lossy());
+        let rel = rel.to_string_lossy();
+        let list = {
+            let mut brain = self.brain.lock().unwrap();
+            brain.touch(&rel);
+            brain.tests_for(&rel)
+        };
         if list.is_empty() { String::new() } else { format!(" Tests that use it: {}", list.join(", ")) }
     }
 
@@ -1138,10 +1221,12 @@ impl Tools {
         if safety::writes_files(line) {
             self.unchecked.store(true, Ordering::Relaxed);
         }
-        if o.code.is_some() && self.check.as_deref() == Some(line.trim()) {
-            self.checked(self.results(o.code == Some(0), &shell::plain(&o.text)));
+        let whole = self.check.as_deref().is_some_and(|c| crate::results::same(c, line, &self.root));
+        if o.code.is_some() && whole {
+            let seconds = o.took.as_secs_f64();
+            self.checked(Checked { seconds, ..self.results(o.code == Some(0), &shell::plain(&o.text)) });
         }
-        if o.code == Some(0) && self.check.as_deref() == Some(line.trim()) {
+        if o.code == Some(0) && whole {
             self.unchecked.store(false, Ordering::Relaxed);
             self.self_checked.store(true, Ordering::Relaxed);
         }
@@ -1221,6 +1306,11 @@ impl Tools {
 
     /// Reports a finished run of the project's check, and keeps it for the next start.
     fn checked(&self, mut c: Checked) {
+        {
+            let mut whole = self.whole.lock().unwrap();
+            c.seconds = if c.seconds > 0.0 { c.seconds } else { *whole };
+            *whole = c.seconds;
+        }
         if !c.failed.is_empty() {
             c.tree = self.undo.as_ref().and_then(|u| u.save().ok());
             if let Some(tree) = &c.tree {
@@ -1295,28 +1385,79 @@ impl Tools {
         })
     }
 
+    /// The command for the tests closest to what changed, if that is worth it.
+    fn closest_tests(&self, line: &str) -> Option<String> {
+        if *self.whole.lock().unwrap() < QUICK.as_secs_f64() {
+            return None;
+        }
+        let files: Vec<String> = self.touched.lock().unwrap().iter().cloned().collect();
+        let mut tests: Vec<String> = vec![];
+        let brain = self.brain.lock().unwrap();
+        for f in &files {
+            for t in [vec![f.clone()], brain.tests_for(f)].concat() {
+                if !tests.contains(&t) && crate::results::is_test(&t) && tests.len() < 10 {
+                    tests.push(t);
+                }
+            }
+        }
+        crate::results::near(line, &self.root, &files, &tests)
+    }
+
     fn check_twice(&self, id: u64, line: &str, hint: &mut String) -> Result<(Check, String)> {
         let minutes = self.router.config.read().unwrap().check_minutes.clamp(0.01, 24.0 * 60.0);
         let run = |line: &str| {
             let how = How { boxed: self.boxed, ..How::default() };
             self.execute(id, line, how, (minutes * 60.0).ceil() as u64)
         };
-        let first = run(line)?;
-        let mut took = first.took;
+        let mut took = Duration::ZERO;
         let secs = |d: Duration| format!("{:.1}s", d.as_secs_f64());
-        let text = shell::plain(&first.text);
-        if first.timed_out {
-            let words = format!("not finished after {minutes} min");
-            return Ok((Check { timed_out: true, text, ..Check::default() }, words));
-        }
-        let ok = first.code == Some(0);
-        let mut c = self.results(ok, &text);
         let real = |c: Checked, text: String, took: Duration| {
             let failed = c.failed.clone();
             self.confirmed.lock().unwrap().extend(failed.iter().cloned());
             self.checked(c);
             Ok((Check { text, failed, ..Check::default() }, format!("failed, {}", secs(took))))
         };
+        let again = |text: &str| {
+            self.ui.event(Event::ToolProgress { id, text: text.into() });
+        };
+        // When the whole check is slow, the closest tests can tell sooner that something is wrong.
+        // Passing them proves nothing yet: the whole check always follows.
+        if let Some(few) = self.closest_tests(line) {
+            again("The closest tests first");
+            let o = run(&few)?;
+            took += o.took;
+            let text = shell::plain(&o.text);
+            let mut c = self.results(false, &text);
+            if o.code.is_some_and(|c| c != 0) && !c.failed.is_empty() {
+                let known = c.failed.iter().all(|f| self.confirmed.lock().unwrap().contains(f));
+                let sure = known
+                    || match crate::results::only(line, &c.failed) {
+                        Some(l) => {
+                            let o = run(&l)?;
+                            took += o.took;
+                            o.code != Some(0)
+                        }
+                        None => false,
+                    };
+                if sure {
+                    c.passed = None;
+                    *hint =
+                        "Only the tests closest to the changes ran so far. All others run once these pass."
+                            .into();
+                    return real(c, text, took);
+                }
+            }
+            again("Now the whole check");
+        }
+        let first = run(line)?;
+        took += first.took;
+        let text = shell::plain(&first.text);
+        if first.timed_out {
+            let words = format!("not finished after {minutes} min");
+            return Ok((Check { timed_out: true, text, ..Check::default() }, words));
+        }
+        let ok = first.code == Some(0);
+        let mut c = Checked { seconds: first.took.as_secs_f64(), ..self.results(ok, &text) };
         if ok {
             self.checked(c);
             return Ok((Check { ok, text, ..Check::default() }, format!("passed, {}", secs(took))));
@@ -1328,9 +1469,6 @@ impl Tools {
         if c.failed.is_empty() || c.failed.iter().all(|f| self.confirmed.lock().unwrap().contains(f)) {
             return real(c, text, took);
         }
-        let again = |text: &str| {
-            self.ui.event(Event::ToolProgress { id, text: text.into() });
-        };
         if let Some(few) = crate::results::only(line, &c.failed) {
             again("Failed. Running only the failed tests again");
             let o = run(&few)?;
@@ -1379,6 +1517,19 @@ impl Tools {
 
     // ---- helpers ----------------------------------------------------------------------------
 
+    /// What another agent takes over from this one.
+    pub(crate) fn lead_for_helpers(&self) -> Lead {
+        let trust = crate::trust::Trust(self.router.home());
+        Lead {
+            mode: self.mode.clone(),
+            request: self.request.lock().unwrap().clone(),
+            rules: self.rules.clone(),
+            trusted: crate::trust::extras_of(&self.root, &self.base)
+                .is_none_or(|x| trust.has(&x.name, &x.print)),
+            choice: self.choice.lock().unwrap().clone(),
+        }
+    }
+
     fn start_agents(&self, id: u64, a: &Value) -> Result<Out> {
         let list = entries(a);
         let word = |v: &Value, k: &str| v[k].as_str().unwrap_or("").trim().to_string();
@@ -1398,15 +1549,7 @@ impl Tools {
         let about: Vec<String> =
             goals.iter().map(|g| format!("{}: {}", g.name, one_line(&g.task, 160))).collect();
         self.may_change(&format!("Start {} agents?", goals.len()), &about.join("\n"), "start agents")?;
-        let trust = crate::trust::Trust(self.router.home());
-        let lead = Lead {
-            mode: self.mode.clone(),
-            request: self.request.lock().unwrap().clone(),
-            rules: self.rules.clone(),
-            trusted: crate::trust::extras_of(&self.root, &self.base)
-                .is_none_or(|x| trust.has(&x.name, &x.print)),
-            choice: self.choice.lock().unwrap().clone(),
-        };
+        let lead = self.lead_for_helpers();
         let r = parallel::crew(parallel::Crew {
             router: &self.router,
             ui: &self.ui,
@@ -1658,6 +1801,12 @@ impl Tools {
     }
 }
 
+/// The user started this skill, with `/name` or in the words that stand for it.
+fn names_skill(request: &str, name: &str) -> bool {
+    request.contains(&format!("skill `{name}`"))
+        || request.split_whitespace().any(|w| w.strip_prefix('/') == Some(name))
+}
+
 /// Git, or a program that uses it, could not write to the project's `.git` folder.
 fn git_locked(text: &str) -> bool {
     text.contains(".git/")
@@ -1701,77 +1850,4 @@ fn show(d: &[DiffLine]) -> String {
             )
         })
         .collect()
-}
-
-/// Matches whole lines while ignoring spaces at line ends and a shared difference in indentation.
-fn loose_replace(text: &str, old: &str, new: &str) -> Option<String> {
-    let lines: Vec<&str> = text.split_inclusive('\n').collect();
-    let want: Vec<&str> = old.trim_matches('\n').lines().collect();
-    if want.iter().all(|l| l.trim().is_empty()) || want.len() > lines.len() {
-        return None;
-    }
-    let indent = |l: &str| l.len() - l.trim_start().len();
-    let first = want.iter().position(|l| !l.trim().is_empty())?;
-    let fits = |at: usize| {
-        let shift = indent(lines[at + first]) as isize - indent(want[first]) as isize;
-        want.iter().zip(&lines[at..]).all(|(w, l)| {
-            w.trim() == l.trim() && (w.trim().is_empty() || indent(l) as isize - indent(w) as isize == shift)
-        })
-    };
-    let mut hits = (0..=lines.len() - want.len()).filter(|i| fits(*i));
-    let at = hits.next()?;
-    if hits.next().is_some() {
-        return None;
-    }
-    let have = &lines[at + first][..indent(lines[at + first])];
-    let gave = &want[first][..indent(want[first])];
-    let mut middle: String = new
-        .trim_matches('\n')
-        .lines()
-        .map(|l| match l.strip_prefix(gave) {
-            _ if l.trim().is_empty() => "\n".to_string(),
-            Some(rest) => format!("{have}{rest}\n"),
-            None => format!("{l}\n"),
-        })
-        .collect();
-    let end = at + want.len();
-    if !lines[end - 1].ends_with('\n') {
-        middle.pop();
-    }
-    Some(lines[..at].concat() + &middle + &lines[end..].concat())
-}
-
-fn not_found(p: &str, text: &str, old: &str) -> String {
-    let first = old.lines().map(str::trim).find(|l| l.len() > 3).unwrap_or("");
-    let near: Vec<String> = text
-        .lines()
-        .enumerate()
-        .filter(|(_, l)| !first.is_empty() && l.contains(first))
-        .take(3)
-        .map(|(i, _)| (i + 1).to_string())
-        .collect();
-    match near.is_empty() {
-        true => format!("`old` was not found in {p}. Read the file again and copy the text exactly."),
-        false => format!(
-            "`old` was not found in {p}, though its first line is on line {}. Read that part and copy it exactly.",
-            near.join(", ")
-        ),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn loose_edits_keep_the_files_indentation() {
-        let text = "fn a() {\n    if x {\n        go();\n    }\n}\n";
-        let got = loose_replace(text, "if x {\n    go();\n}", "if y {\n    stop();\n}").unwrap();
-        assert_eq!(got, "fn a() {\n    if y {\n        stop();\n    }\n}\n");
-        assert!(
-            loose_replace("a \nb\na \nb\n", "a\nb", "c").is_none(),
-            "two matches are not guessed between"
-        );
-        assert_eq!(loose_replace("a  \nb", "a\nb", "c\nd").unwrap(), "c\nd");
-    }
 }
