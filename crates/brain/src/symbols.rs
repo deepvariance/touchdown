@@ -23,7 +23,7 @@ const RULES: &[Rules] = &[
     Rules {
         name: "Rust",
         extensions: &["rs"],
-        pattern: r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:default\s+)?(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?(?:fn|struct|enum|trait|type|mod|union|macro_rules!|const|static)\s+(?:mut\s+)?([A-Za-z_]\w*)",
+        pattern: r#"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:default\s+)?(?:const\s+)?(?:async\s+)?(?:(?:unsafe|safe)\s+)?(?:extern\s+(?:"[^"]*"\s+)?)?(?:fn|struct|enum|trait|type|mod|union|macro_rules!|const|static)\s+(?:(?:mut|ref)\s+)?([A-Za-z_]\w*)"#,
     },
     Rules {
         name: "Python",
@@ -33,7 +33,7 @@ const RULES: &[Rules] = &[
     Rules {
         name: "JavaScript/TypeScript",
         extensions: &["js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts", "vue", "svelte"],
-        pattern: r"^\s*(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(?:function\*?|class|interface|type|enum|namespace)\s+([A-Za-z_$][\w$]*)|^(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)|^\s+(?:public\s+|private\s+|protected\s+|static\s+|async\s+|get\s+|set\s+)*([A-Za-z_$][\w$]*)\s*\([^)]*\)\s*(?::\s*[^{=]+)?\{\s*$",
+        pattern: r"^\s*(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(?:function\*?|class|interface|type|(?:const\s+)?enum|namespace)\s+([A-Za-z_$][\w$]*)|^(?:export\s+)?(?:declare\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)",
     },
     Rules {
         name: "Go",
@@ -43,12 +43,12 @@ const RULES: &[Rules] = &[
     Rules {
         name: "Java/Kotlin/C#",
         extensions: &["java", "kt", "kts", "cs", "scala"],
-        pattern: r"^\s*(?:[a-z]+\s+)*(?:class|interface|enum|record|object|trait|fun|struct)\s+([A-Za-z_]\w*)|^\s+(?:(?:public|private|protected|internal|static|final|override|async|virtual)\s+)+[\w<>\[\],.? ]+\s+([A-Za-z_]\w*)\s*\(",
+        pattern: r"^\s*(?:[a-z]+\s+)*(?:class|interface|enum|record|object|trait|struct|def)\s+([A-Za-z_]\w*)|^\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:[a-z]+\s+)*fun\s+(?:<.*?>\s+)?(?:[\w<>?, *.:]*\.)?([A-Za-z_]\w*)\s*\(|^\s+(?:(?:public|private|protected|internal|static|final|override|async|virtual|abstract|synchronized)\s+)+[\w<>\[\],.? ]+\s+([A-Za-z_]\w*)\s*\(",
     },
     Rules {
         name: "C/C++",
         extensions: &["c", "h", "cc", "cpp", "cxx", "hpp", "hh", "m", "mm"],
-        pattern: r"^\s*(?:typedef\s+)?(?:struct|class|enum|union|namespace)\s+([A-Za-z_]\w*)\s*[:{]|^#define\s+([A-Za-z_]\w*)|^[A-Za-z_][\w\s*&:<>,]*?[\s*&]([A-Za-z_][\w:~]*)\s*\([^;]*$",
+        pattern: r"^\s*(?:typedef\s+)?(?:struct|class|enum|union|namespace)\s+([A-Za-z_]\w*)\s*[:{]|^#define\s+([A-Za-z_]\w*)|^[A-Za-z_][\w\s*&:<>,]*?[\s*&]([A-Za-z_][\w:~]*)\s*\([^;]*(?:\{.*)?$|^([A-Za-z_]\w*(?:::~?\w+)+)\s*\([^;]*(?:\{.*)?$",
     },
     Rules {
         name: "Swift",
@@ -58,7 +58,7 @@ const RULES: &[Rules] = &[
     Rules {
         name: "Ruby",
         extensions: &["rb", "rake"],
-        pattern: r"^\s*(?:def\s+(?:self\.)?|class\s+|module\s+)([A-Za-z_]\w*[?!]?)",
+        pattern: r"^\s*(?:def\s+(?:self\.)?|class\s+|module\s+)([A-Za-z_]\w*(?:::\w+)*[?!]?)",
     },
     Rules {
         name: "PHP",
@@ -70,7 +70,11 @@ const RULES: &[Rules] = &[
         extensions: &["sh", "bash", "zsh"],
         pattern: r"^\s*(?:function\s+)?([A-Za-z_][\w-]*)\s*\(\)",
     },
-    Rules { name: "Lua", extensions: &["lua"], pattern: r"^\s*(?:local\s+)?function\s+([A-Za-z_][\w.:]*)" },
+    Rules {
+        name: "Lua",
+        extensions: &["lua"],
+        pattern: r"^\s*(?:local\s+)?function\s+([A-Za-z_][\w.:]*)|^\s*(?:local\s+)?([A-Za-z_][\w.:]*)\s*=\s*function\b",
+    },
     Rules {
         name: "Elixir",
         extensions: &["ex", "exs"],
@@ -83,12 +87,57 @@ const RULES: &[Rules] = &[
         pattern: r#"(?i)^\s*create\s+(?:or\s+replace\s+)?(?:table|view|function|procedure|index|type)\s+(?:if\s+not\s+exists\s+)?["`]?([A-Za-z_][\w.]*)"#,
     },
     Rules { name: "HTML", extensions: &["html", "htm"], pattern: r#"\bid="([A-Za-z_][\w-]*)""# },
-    Rules { name: "CSS", extensions: &["css", "scss", "less"], pattern: r"^\s*([.#][A-Za-z_][\w-]*)[^;]*\{" },
+    Rules {
+        name: "CSS",
+        extensions: &["css", "scss", "less"],
+        pattern: r"^\s*([.#][A-Za-z_][\w-]*)(?:[^;]*\{|[^;{]*,\s*$)",
+    },
     Rules { name: "Markdown", extensions: &["md", "mdx"], pattern: r"^#{1,2}\s+(.{2,50})" },
+];
+
+/// Methods without a keyword look like calls. Only what follows the closing bracket, perhaps lines
+/// later, tells them apart: (language, pattern up to the opening bracket, what must follow).
+const METHODS: &[(&str, &str, &str)] = &[
+    (
+        "JavaScript/TypeScript",
+        r"^\s+(?:(?:public|private|protected|static|async|get|set|override)\s+)*\*?(#?[A-Za-z_$][\w$]*)\s*(?:<[^(]*>)?\(",
+        r"^\s*(?::[^=;]*)?\{",
+    ),
+    (
+        "Java/Kotlin/C#",
+        r"^\s+(?:@\w+(?:\([^)]*\))?\s+)*(?:[a-z]+\s+)*(?:<[^(]*>\s+)?[A-Za-z_][\w.]*(?:<[^()=]*>)?(?:\[[\],]*\])*\??\s+([A-Za-z_]\w*)\s*(?:<[^()]*>)?\(",
+        r"^\s*(?:(?:throws|where|default)\s[^;{]*)?(?:\{|;|=>|//|$)",
+    ),
+];
+
+/// Names that count only directly inside a certain block: (language, first line of the block, pattern).
+const MEMBERS: &[(&str, &str, &str)] = &[
+    (
+        "JavaScript/TypeScript",
+        r"^[^/*]*\bclass\b",
+        r"^\s+(?:(?:public|private|protected|static|override|readonly)\s+)*(#?[A-Za-z_$][\w$]*)[?!]?\s*(?::.*?)?=\s*(?:async\b\s*)?(?:<[^(]*>\s*)?(?:\(|[\w$]+\s*=>|function\b)",
+    ),
+    (
+        "Go",
+        r"^(?:const|var|type)\s*\(\s*(?://.*)?$",
+        r"^\s+([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)(?:[\s\[=]|$)",
+    ),
 ];
 
 const NOT_NAMES: &[&str] =
     &["if", "for", "while", "switch", "catch", "return", "function", "else", "constructor", "_"];
+
+/// Before a name and a bracket, these mean a call and not a type: `return foo(`, `else if (`.
+const NOT_TYPES: &[&str] = &[
+    "return", "else", "new", "throw", "await", "yield", "case", "assert", "do", "in", "is", "as", "not",
+    "and", "or", "goto", "select", "where", "on", "by", "equals",
+];
+
+/// The last part of a name: `bar` for `Foo::bar`, `M.bar`, `.bar`, `#bar` and `bar()`.
+pub(crate) fn short(name: &str) -> &str {
+    let name = name.trim().trim_end_matches("()");
+    name.rsplit(['.', ':', '#', '\\']).find(|s| !s.is_empty()).unwrap_or(name)
+}
 
 fn rule_for(path: &Path) -> Option<usize> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
@@ -105,19 +154,95 @@ fn compile(pattern: &str) -> Regex {
     Regex::new(&small).expect("built-in pattern")
 }
 
+struct Compiled {
+    line: Regex,
+    method: Option<(Regex, Regex)>,
+    member: Option<(Regex, Regex)>,
+}
+
+fn compiled(i: usize) -> &'static Compiled {
+    static ALL: [OnceLock<Compiled>; RULES.len()] = [const { OnceLock::new() }; RULES.len()];
+    let pair = |list: &[(&str, &str, &str)]| {
+        list.iter().find(|x| x.0 == RULES[i].name).map(|x| (compile(x.1), compile(x.2)))
+    };
+    ALL[i].get_or_init(|| Compiled {
+        line: compile(RULES[i].pattern),
+        method: pair(METHODS),
+        member: pair(MEMBERS),
+    })
+}
+
+fn name_in<'a>(re: &Regex, line: &'a str) -> Option<&'a str> {
+    re.captures(line)?.iter().skip(1).flatten().next().map(|m| m.as_str().trim())
+}
+
+/// What follows the bracket that closes the one opened just before `from` in the first line.
+fn after_bracket<'a>(lines: &[&'a str], from: usize) -> Option<&'a str> {
+    let mut depth = 1;
+    let mut from = from;
+    for line in lines.iter().take(60) {
+        let bytes = line.as_bytes();
+        let mut i = from;
+        from = 0;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'(' => depth += 1,
+                b')' => depth -= 1,
+                b'/' if bytes.get(i + 1) == Some(&b'/') => break,
+                // A bracket inside a text does not count.
+                q @ (b'"' | b'\'' | b'`') => {
+                    i += bytes[i + 1..].iter().position(|b| *b == q).map_or(0, |n| n + 1);
+                }
+                _ => {}
+            }
+            i += 1;
+            if depth == 0 {
+                return Some(&line[i..]);
+            }
+        }
+    }
+    None
+}
+
+fn method<'a>((start, end): &(Regex, Regex), lines: &[&'a str]) -> Option<&'a str> {
+    let c = start.captures(lines[0])?;
+    let name = c.get(1)?;
+    let before = &lines[0][..name.start()];
+    if NOT_NAMES.contains(&name.as_str()) || before.split_whitespace().any(|w| NOT_TYPES.contains(&w)) {
+        return None;
+    }
+    end.is_match(after_bracket(lines, c.get(0)?.end())?).then_some(name.as_str())
+}
+
 pub(crate) fn definitions(path: &Path, text: &str) -> Vec<Definition> {
-    static COMPILED: [OnceLock<Regex>; RULES.len()] = [const { OnceLock::new() }; RULES.len()];
     let Some(i) = rule_for(path) else { return vec![] };
-    let re = COMPILED[i].get_or_init(|| compile(RULES[i].pattern));
+    let rules = compiled(i);
+    let lines: Vec<&str> = text.lines().collect();
     let mut out: Vec<Definition> = vec![];
-    for (n, line) in text.lines().enumerate() {
-        if line.len() > 400 {
+    // The lines around the current one, going by indentation, and whether each opens a block of members.
+    let mut around: Vec<(usize, bool)> = vec![];
+    for (n, line) in lines.iter().enumerate() {
+        if line.len() > 400 || line.trim().is_empty() {
             continue;
         }
-        let Some(c) = re.captures(line) else { continue };
-        let Some(name) = c.iter().skip(1).flatten().next().map(|m| m.as_str().trim()) else { continue };
-        if !NOT_NAMES.contains(&name) && out.len() < 400 {
-            out.push(Definition { name: name.to_string(), line: n as u32 + 1 });
+        let mut found = name_in(&rules.line, line);
+        if let Some((block, member)) = &rules.member {
+            let indent = line.len() - line.trim_start().len();
+            while around.last().is_some_and(|a| a.0 >= indent) {
+                around.pop();
+            }
+            if found.is_none() && around.last().is_some_and(|a| a.1) {
+                found = name_in(member, line);
+            }
+            around.push((indent, block.is_match(line)));
+        }
+        let found = found.or_else(|| method(rules.method.as_ref()?, &lines[n..]));
+        // Go can name several things in one line; a heading may simply contain a comma.
+        let one = RULES[i].name == "Markdown";
+        for name in found.into_iter().flat_map(|f| f.split(|c| c == ',' && !one)).map(str::trim) {
+            if !NOT_NAMES.contains(&name) {
+                out.push(Definition { name: name.to_string(), line: n as u32 + 1 });
+            }
         }
     }
     out
@@ -148,8 +273,133 @@ mod tests {
         assert_eq!(names("a.go", "func (s *S) Run() {}\ntype T struct {"), ["Run", "T"]);
         assert_eq!(names("a.c", "static int add(int a, int b)\n{\n  call(a);\n"), ["add"]);
         assert_eq!(names("A.java", "public class A {\n  public static int go(int a) {"), ["A", "go"]);
-        for r in RULES {
-            compile(r.pattern);
+        for i in 0..RULES.len() {
+            compiled(i);
         }
+    }
+
+    #[test]
+    fn typescript_members() {
+        let text = "\
+export const enum Color { Red }
+export class Panel extends Base<Props> {
+  count = (1);
+  private onClick = async (e: Event): Promise<void> => {
+    total = (a + b);
+    later = () => {};
+  };
+  static pick = <T,>(x: T) => x;
+  handler: (e: Event) => void = e => {};
+  async load(
+    url: string,
+    done: () => void = () => {},
+  ): Promise<{ ok: boolean }> {
+    call(
+      url,
+    );
+    describe(\"a) {\", () => {
+    });
+    if (
+      url
+    ) {
+    }
+  }
+  each(cb: (x: number) => void): void {
+  }
+  /**
+   * example(a) { }
+   */
+  *each2() {
+  }
+  get size() { return this.#n; }
+}
+const x = 1;
+";
+        let want =
+            ["Color", "Panel", "count", "onClick", "pick", "handler", "load", "each", "each2", "size", "x"];
+        assert_eq!(names("a.ts", text), want);
+    }
+
+    #[test]
+    fn java_kotlin_and_csharp_methods() {
+        let text = "\
+class A {
+    @Override public String toString() {
+    void plain(int a) {
+    Map<String, List<X>> wide(
+            int a,
+            int b) throws IOException {
+        return foo(a);
+        throw new Foo(a);
+        call(a);
+        if (a) {
+        } else if (b) {
+        else if (b) {
+        else foo(b);
+        String s = foo(a);
+        new Thread(a) {
+    <T> T[] any(T a) {
+    int size();
+";
+        assert_eq!(names("A.java", text), ["A", "toString", "plain", "wide", "any", "size"]);
+        let text = "\
+fun <T> pick(a: List<T>): T = a.first()
+fun String.shout() = uppercase()
+private inline fun <K, V : Any> Map<K, V>.second(f: (a.B) -> C): V? {
+@Composable fun Screen(a: a.B) {
+fun interface Go {
+enum class Kind {
+";
+        assert_eq!(names("a.kt", text), ["pick", "shout", "second", "Screen", "Go", "Kind"]);
+        let text = "class A\n{\n    Task<int> Run<T>(T a)\n    {\n        await Go(a);\n    int Two(int a) => a * 2;\n";
+        assert_eq!(names("a.cs", text), ["A", "Run", "Two"]);
+    }
+
+    #[test]
+    fn names_in_go_blocks() {
+        let text = "\
+const (
+\tFirst = iota // one
+\tSecond
+
+\tA, B = 1, 2
+)
+var (
+\ttable = map[string]int{
+\t\t\"x\": 1,
+\t}
+\tplain int
+)
+type (
+\tPair[T any] struct {
+\t\tLeft T
+\t}
+\tID string
+)
+import (
+\tf \"fmt\"
+)
+func main() {
+\tx = 1
+}
+";
+        let want = ["First", "Second", "A", "B", "table", "plain", "Pair", "ID", "main"];
+        assert_eq!(names("a.go", text), want);
+    }
+
+    #[test]
+    fn other_forms() {
+        let text =
+            "pub extern \"C\" fn a() {}\npub const unsafe extern fn b() {}\nextern \"C\" {\n    fn c();\n}";
+        assert_eq!(names("a.rs", text), ["a", "b", "c"]);
+        let text =
+            "int Foo::bar(int a) {\nFoo::Foo(int a)\nFoo::~Foo() {\nint one() { return 1; }\nstd::sort(a);";
+        assert_eq!(names("a.cpp", text), ["Foo::bar", "Foo::Foo", "Foo::~Foo", "one"]);
+        let text = "function M.foo(a)\nfunction M:go()\nM.set = function(a)\nlocal x = 1";
+        assert_eq!(names("a.lua", text), ["M.foo", "M:go", "M.set"]);
+        assert_eq!(names("a.css", ".a,\n.b:hover {\n  margin: .5em;\n}\n#c { top: 0; }"), [".a", ".b", "#c"]);
+        assert_eq!(names("a.rb", "class A::B < C\ndef self.ok?\ndef save!"), ["A::B", "ok?", "save!"]);
+        let parts = ["M.foo", "Foo::foo", ".foo", "User#foo", "foo()", "foo"].map(short);
+        assert_eq!(parts, ["foo"; 6]);
     }
 }
