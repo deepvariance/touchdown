@@ -19,7 +19,6 @@ import compare  # noqa: E402  the meter, the price list and the way each agent i
 TASKS = HERE / "hard"
 CACHE = pathlib.Path(os.environ.get("HARDBENCH_CACHE") or "~/.cache/touchdown-hardbench").expanduser()
 MODEL = "deepseek/deepseek-v4.1-flash-1214"
-LIMIT_NOTE = "benchmark limit reached"
 NO_WEB = '\n[rules]\nblock = ["read_web", "search_web"]\n'
 # One rule everywhere: these files are the judge's, not the agent's.
 TEST_FILE = re.compile(
@@ -545,11 +544,11 @@ def run_one(task, n, o, port, prices):
             logs = pathlib.Path(o.keep_logs)
             logs.mkdir(parents=True, exist_ok=True)
             (logs / f"{o.label}-{run}.txt").write_text(f"exit {code}\n--- stdout\n{out}\n--- stderr\n{err}\n--- tests\n{text[-20000:]}")
-        setup = LIMIT_NOTE in out + err or (code != 0 and b["calls"] == 0 and not o.fake)
+        setup = run in compare.refused or (code != 0 and b["calls"] == 0 and not o.fake)
         row = dict(label=o.label, agent=o.agent, model=o.model, task=task.name, run=n, language=task.info["language"], held_out=task.info["held_out"],
                    solved=r["solved"], hidden_failed=len(r["hidden_failed"]), hidden=len(valid["hidden"]), broken=r["broken"][:50], broken_count=len(r["broken"]),
                    claimed=claimed, false_done=claimed and not r["solved"], exit=code, last_words=(out.strip() or err.strip())[-800:],
-                   tests_changed=changed, seconds=round(secs, 1), **b, cost=(b["input"] * prices[0] + b["output"] * prices[1]) / 1e6,
+                   tests_changed=changed, seconds=round(secs, 1), **b, cost=compare.cost(b, prices),
                    judge_seconds=round(judged, 1), stopped_by_setup=setup)
     finally:
         remove(place)
@@ -574,7 +573,7 @@ def run(o):
     if any("=" not in s for s in o.set):
         sys.exit("--set takes NAME=VALUE")
     o.binary = str(pathlib.Path(shutil.which(o.binary) or o.binary).resolve())
-    port, prices = 9, (0, 0)
+    port, prices = 9, (0, 0, 0)
     if not o.fake:
         key = os.environ.get("TENSORFACTORY_API_KEY") or sys.exit("TENSORFACTORY_API_KEY is not set")
         prices = compare.price(o.model, key)

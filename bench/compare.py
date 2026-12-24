@@ -13,6 +13,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 HOST = "api.tensorfactory.ai"
 lock = threading.Lock()
 bills = {}
+refused = set()  # runs that the spending limit cut off; their result says nothing
 
 
 def price(model, key):
@@ -21,8 +22,14 @@ def price(model, key):
     for m in json.load(c.getresponse())["items"]:
         if m["id"] == model:
             p = m["price_per_million_tokens_usd"]
-            return p["input"], p["output"]
+            return p["input"], p["output"], p.get("cached_input", p["input"])
     sys.exit(f"no model {model}")
+
+
+def cost(bill, prices):
+    """Dollars at the listed prices. Cached tokens are part of the input and have their own price."""
+    full, out, cached = prices
+    return ((bill["input"] - bill["cached"]) * full + bill["cached"] * cached + bill["output"] * out) / 1e6
 
 
 def meter(model, key, prices, limit):
@@ -37,8 +44,9 @@ def meter(model, key, prices, limit):
             chat = path.split("?")[0].endswith(("chat/completions", "/messages"))
             with lock:
                 bill = bills.setdefault(run, {"calls": 0, "input": 0, "cached": 0, "output": 0, "model_seconds": 0})
-                spent = sum(b["input"] * prices[0] + b["output"] * prices[1] for b in bills.values()) / 1e6
+                spent = sum(cost(b, prices) for b in bills.values())
             if chat and spent > limit:
+                refused.add(run)
                 self.send_response(402); self.end_headers()
                 self.wfile.write(b'{"error":{"type":"insufficient_credit","message":"benchmark limit reached"}}')
                 return
@@ -235,7 +243,7 @@ def main():
             ok = judge(task, dir)
         b = bills.get(run, {"calls": 0, "input": 0, "cached": 0, "output": 0, "model_seconds": 0})
         r = dict(agent=agent, task=task.name, run=n, solved=ok, seconds=round(secs, 1), **b,
-                 cost=(b["input"] * prices[0] + b["output"] * prices[1]) / 1e6, note=note)
+                 cost=cost(b, prices), note=note)
         print(f"{'ok ' if ok else 'NO '} {agent:<10} {task.name:<24} {secs:6.1f}s  {b['calls']:>3} calls  ${r['cost']:.4f}  {note}", file=sys.stderr)
         return r
 

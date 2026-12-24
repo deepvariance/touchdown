@@ -229,6 +229,21 @@ class Usage(unittest.TestCase):
                          {"input": 100, "cached": 0, "output": 9})
         self.assertEqual(usage(b"not json", {}), {})
 
+    def test_cost_and_limit(self):
+        bill = {"calls": 1, "input": 1_000_000, "cached": 900_000, "output": 100_000}
+        self.assertAlmostEqual(compare.cost(bill, (1.0, 4.0, 0.1)), 0.1 + 0.09 + 0.4)
+        import urllib.error, urllib.request
+        port = compare.meter("m", "k", (1, 1, 1), 0.5)
+        compare.bills["old"] = bill
+        try:
+            with self.assertRaises(urllib.error.HTTPError) as e:
+                urllib.request.urlopen(f"http://127.0.0.1:{port}/late/v1/chat/completions", b"{}")
+            self.assertEqual(e.exception.code, 402)
+            self.assertEqual(compare.refused, {"late"})
+        finally:
+            compare.bills.clear()
+            compare.refused.clear()
+
 
 if __name__ == "__main__":
     unittest.main()
