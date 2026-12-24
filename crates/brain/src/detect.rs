@@ -1,5 +1,6 @@
 //! Works out how a project checks itself.
 
+use ignore::WalkBuilder;
 use std::fs;
 use std::path::Path;
 
@@ -17,15 +18,8 @@ pub fn check_command(root: &Path) -> Option<String> {
         let v: serde_json::Value = serde_json::from_str(&read("package.json")).unwrap_or_default();
         let test = v["scripts"]["test"].as_str().unwrap_or("");
         if !test.is_empty() && !test.contains("no test specified") {
-            let tool = [
-                ("pnpm-lock.yaml", "pnpm"),
-                ("yarn.lock", "yarn"),
-                ("bun.lockb", "bun run"),
-                ("bun.lock", "bun run"),
-            ]
-            .iter()
-            .find(|(f, _)| has(f))
-            .map_or("npm", |x| x.1);
+            let tool = package_tool(root);
+            let tool = if tool == "bun" { "bun run" } else { tool };
             return Some(format!("{tool} test"));
         }
     }
@@ -44,10 +38,90 @@ pub fn check_command(root: &Path) -> Option<String> {
     if has("pom.xml") {
         return Some("mvn -q test".into());
     }
-    let make = ["Makefile", "makefile", "GNUmakefile"]
+    if make_target(root, "test") {
+        return Some("make test".into());
+    }
+    // These need real tests to be there: the tools say all is well, or fail, when there are none.
+    let net = |n: &str| [".csproj", ".fsproj", ".vbproj"].iter().any(|e| n.ends_with(e));
+    let solution = |n: &str| net(n) || n.ends_with(".sln") || n.ends_with(".slnx");
+    if any_file(root, 1, |n, _| solution(n))
+        && any_file(root, 5, |n, p| net(n) && fs::read_to_string(p).is_ok_and(|t| t.contains("Test.Sdk")))
+    {
+        return Some("dotnet test".into());
+    }
+    if has("Gemfile") && any_file(&root.join("spec"), 8, |n, _| n.ends_with("_spec.rb")) {
+        return Some("bundle exec rspec".into());
+    }
+    let ruby_test = |n: &str| n.ends_with("_test.rb") || n.starts_with("test_") && n.ends_with(".rb");
+    if has("Gemfile") && has("Rakefile") && any_file(&root.join("test"), 8, |n, _| ruby_test(n)) {
+        return Some("bundle exec rake test".into());
+    }
+    if has("vendor/bin/phpunit") {
+        if ["phpunit.xml", "phpunit.xml.dist", "phpunit.dist.xml"].iter().any(|f| has(f)) {
+            return Some("vendor/bin/phpunit".into());
+        }
+        if has("tests") {
+            return Some("vendor/bin/phpunit tests".into());
+        }
+    }
+    let deno_test = |n: &str| {
+        let stem = n.rsplit_once('.').filter(|x| ["ts", "tsx", "js", "jsx", "mjs", "mts"].contains(&x.1));
+        stem.is_some_and(|(s, _)| s == "test" || s.ends_with("_test") || s.ends_with(".test"))
+    };
+    if (has("deno.json") || has("deno.jsonc")) && any_file(root, 8, |n, _| deno_test(n)) {
+        return Some("deno test".into());
+    }
+    has("build/CTestTestfile.cmake").then(|| "ctest --test-dir build --output-on-failure".into())
+}
+
+/// A build or type check, for projects where `check_command` finds no tests.
+pub fn build_command(root: &Path) -> Option<String> {
+    let has = |f: &str| root.join(f).exists();
+    let text = fs::read_to_string(root.join("package.json")).unwrap_or_default();
+    let package: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+    for name in ["typecheck", "type-check", "check-types", "build", "lint"] {
+        // A script that keeps watching never ends.
+        let usable =
+            |s: &&str| !s.trim().is_empty() && !s.split_whitespace().any(|w| w == "--watch" || w == "-w");
+        if package["scripts"][name].as_str().filter(usable).is_some() {
+            return Some(format!("{} run {name}", package_tool(root)));
+        }
+    }
+    if has("tsconfig.json") && has("node_modules/.bin/tsc") {
+        return Some("node_modules/.bin/tsc --noEmit".into());
+    }
+    if has("Cargo.toml") {
+        return Some("cargo check -q".into());
+    }
+    if has("go.mod") {
+        return Some("go build ./...".into());
+    }
+    ["build", "check"].iter().find(|t| make_target(root, t)).map(|t| format!("make {t}"))
+}
+
+fn package_tool(root: &Path) -> &'static str {
+    [("pnpm-lock.yaml", "pnpm"), ("yarn.lock", "yarn"), ("bun.lockb", "bun"), ("bun.lock", "bun")]
         .iter()
-        .any(|f| read(f).lines().any(|l| l.starts_with("test:")));
-    make.then(|| "make test".into())
+        .find(|(f, _)| root.join(f).exists())
+        .map_or("npm", |x| x.1)
+}
+
+fn make_target(root: &Path, target: &str) -> bool {
+    // `build := x` sets a variable.
+    let is = |l: &str| {
+        let rest = l.strip_prefix(target).and_then(|r| r.trim_start().strip_prefix(':'));
+        rest.is_some_and(|r| !r.trim_start_matches(':').starts_with('='))
+    };
+    ["Makefile", "makefile", "GNUmakefile"]
+        .iter()
+        .any(|f| fs::read_to_string(root.join(f)).is_ok_and(|t| t.lines().any(is)))
+}
+
+/// Whether a file that is not ignored, at most `depth` folders deep, has a fitting name and path.
+fn any_file(dir: &Path, depth: usize, fits: impl Fn(&str, &Path) -> bool) -> bool {
+    WalkBuilder::new(dir).require_git(false).max_depth(Some(depth)).build().flatten().any(|e| {
+        e.file_type().is_some_and(|t| t.is_file()) && fits(&e.file_name().to_string_lossy(), e.path())
+    })
 }
 
 fn python(root: &Path) -> Option<String> {
