@@ -34,7 +34,8 @@ pub(crate) fn body(r: &Request) -> Value {
                     let input: Value = serde_json::from_str(openai::valid_args(&c.arguments)).unwrap();
                     json!({"type": "tool_use", "id": c.id, "name": c.name, "input": input})
                 }));
-                if blocks.is_empty() {
+                // An answer that broke off while thinking. The service refuses one that ends in a thought.
+                if blocks.last().is_none_or(|b| ours(&b)) {
                     blocks.push(json!({"type": "text", "text": "(no answer)"}));
                 }
                 push("assistant", blocks);
@@ -88,7 +89,7 @@ impl Parser for Stream {
         let Ok(v) = serde_json::from_str::<Value>(data) else { return Ok(()) };
         let index = v["index"].as_u64().unwrap_or(0) as usize;
         match v["type"].as_str().unwrap_or("") {
-            "error" => return Err(Error::from_response(200, data)),
+            "error" => return Err(Error::in_stream(data)),
             "message_start" => {
                 let u = &v["message"]["usage"];
                 let n = |k: &str| u[k].as_u64().unwrap_or(0);
@@ -148,6 +149,9 @@ impl Parser for Stream {
         }
         if self.stop.as_deref() == Some("refusal") {
             return Err(Error::new(ErrorKind::Refused, "the model declined this request"));
+        }
+        if self.stop.as_deref() == Some("model_context_window_exceeded") {
+            return Err(Error::new(ErrorKind::TooLong, "the conversation is too long for this model"));
         }
         let (mut text, mut thinking, mut calls) = (String::new(), vec![], vec![]);
         for (block, input) in self.blocks {

@@ -3,7 +3,7 @@
 use crate::checkpoint::Checkpoints;
 use crate::config::{Mode, project_root};
 use crate::hooks::{self, Hooks};
-use crate::look::{Look, Looker, Seen};
+use crate::look::{Look, Looker, Seen, Span};
 use crate::parallel::Place;
 use crate::redact::Redactor;
 use crate::results::Check;
@@ -171,6 +171,16 @@ struct Looked {
     rounds: u32,
     /// The files when the check last passed, as an id of the undo store.
     good: String,
+    /// The user asked for something more since the work was sent back.
+    more: bool,
+}
+
+/// Stands for the user's request in the list of turns when there was none.
+const WENT_ON: &str = "(went on)";
+
+/// What the user really wrote at these points.
+fn words_of(points: &[Point]) -> Vec<String> {
+    points.iter().filter(|p| p.text != WENT_ON).map(|p| p.text.clone()).collect()
 }
 
 fn random_name() -> String {
@@ -191,6 +201,8 @@ enum Why {
 const STEP_BACK: &str = "(Automatic, not written by the user.) You have made many calls without finishing. Stop collecting output and think it through before the next call: what do you know for certain, which of your assumptions has not held, and what is the smallest change that solves the task? Read the whole function instead of tracing it again. Remove code that you added only to look at things. Then make the change, or, if the work is done, finish now with a short answer.";
 
 const FINISH_UP: &str = "(Automatic, not written by the user.) The spending limit is nearly reached. Start nothing new. Bring what you are working on to a state that works, take back anything half done, and finish with a short answer that says what is done and what is still open.";
+
+const LIMIT_RAISED: &str = "(Automatic, not written by the user.) The user allowed more spending, so there is no need to finish up. Go on with the task as usual.";
 
 const GO_ON: &str = "(Automatic, not written by the user.) You stopped before you answered. Go on with the task: make the next call. If the work is done, say so in a short answer.";
 
@@ -322,7 +334,7 @@ impl Agent {
             None => rules.and(Rules::read(&brain.dir().join("rules.toml"))?),
         };
         let mode = o.from.as_ref().map_or_else(|| Arc::new(RwLock::new(o.mode)), |l| l.mode.clone());
-        let asked = Session::points(brain.dir(), &session.id).into_iter().map(|p| p.text).collect();
+        let asked = words_of(&Session::points(brain.dir(), &session.id));
         let hooks = Hooks { list: hook_list, session: session.id.clone().into(), root: root.clone() };
         let undo_folder = home.path("undo").join(crate::trust::fingerprint_text(&root.to_string_lossy()));
         // A helper's copy is thrown away, so there is nothing to undo in it.
@@ -357,6 +369,11 @@ impl Agent {
         // An old conversation may not know the skills that were added since.
         let told = tools.skills().into_iter().map(|s| s.name);
         let told = told.filter(|n| system.contains(&format!("\n- {n}: "))).collect();
+        // Nobody knows any more whether the last edits were tested, so going on tests them.
+        let changes = ["edit_file", "write_file", "start_agents"];
+        let changed =
+            |m: &Message| matches!(m, Message::Tool { name, .. } if changes.contains(&name.as_str()));
+        tools.unchecked.store(history.iter().any(changed), Ordering::Relaxed);
         let choice = match o.from {
             Some(l) => l.choice,
             None => router.config.read().unwrap().model.clone(),
@@ -433,6 +450,7 @@ impl Agent {
         *self.tools.last_check.lock().unwrap() = None;
         self.asked.clear();
         self.context_used = 0;
+        self.limit_near = 0.0;
         Ok(())
     }
 
@@ -454,7 +472,7 @@ impl Agent {
         }
         let dir = self.tools.brain.lock().unwrap().dir().to_path_buf();
         self.history = self.session.rewind(&dir, id)?;
-        self.asked = points[..at].iter().map(|p| p.text.clone()).collect();
+        self.asked = words_of(&points[..at]);
         self.context_used = 0;
         self.tools.forget_reads();
         self.kept = None;
@@ -549,10 +567,20 @@ impl Agent {
         *self.tools.tally.lock().unwrap() = Default::default();
         let (began, usage, spent) = (Instant::now(), self.usage, self.tools.router.spent());
         self.tools.refused.store(0, Ordering::Relaxed);
-        *self.tools.request.lock().unwrap() = self.tools.lead.clone().unwrap_or(input.into());
+        self.tools.new_turn();
+        {
+            // Going on is still the same request, with everything the user added to it.
+            let mut request = self.tools.request.lock().unwrap();
+            if new.is_some() || request.is_empty() {
+                *request = self.tools.lead.clone().unwrap_or(input.into());
+            }
+        }
         *self.tools.choice.lock().unwrap() = self.choice.clone();
-        self.tools.unchecked.store(false, Ordering::Relaxed);
-        self.tools.self_checked.store(false, Ordering::Relaxed);
+        // Edits before a stop or an error still wait for their test when the work goes on.
+        if new.is_some() {
+            self.tools.unchecked.store(false, Ordering::Relaxed);
+            self.tools.self_checked.store(false, Ordering::Relaxed);
+        }
         self.tools.confirmed.lock().unwrap().clear();
         self.changed.clear();
         let mut added = String::new();
@@ -576,7 +604,7 @@ impl Agent {
         let id = match new {
             Some(_) => self.ask_for(input, &added),
             None => {
-                let id = self.session.turn("(went on)");
+                let id = self.session.turn(WENT_ON);
                 // An answer of the model comes last, so it needs a word to speak again.
                 if matches!(self.history.last(), Some(Message::Assistant { .. })) {
                     self.push(Message::user("(Go on where you stopped.)"));
@@ -760,6 +788,9 @@ impl Agent {
                 if !self.tools.unchecked.swap(false, Ordering::Relaxed) || self.tools.check.is_none() {
                     if self.tools.self_checked.load(Ordering::Relaxed) {
                         last_check = Some(true);
+                    } else if last_check == Some(true) {
+                        // It passed, and then failed when the model ran it itself.
+                        last_check = None;
                     }
                     if last_check != Some(false) && self.look_again() || self.hook_goes_on(&mut held) {
                         continue;
@@ -770,9 +801,12 @@ impl Agent {
                         None => Outcome::Finished,
                     });
                 }
-                let Some(check) = self.tools.run_check() else { return Ok(Outcome::Finished) };
+                // Before the work is called failing, everything must have run.
+                let near = rounds < max_rounds;
+                let Some(check) = self.tools.check_from(near) else { return Ok(Outcome::Finished) };
                 self.tools.cancel.check()?;
                 last_check = (!check.unknown()).then_some(check.ok);
+                self.tools.self_checked.store(check.ok, Ordering::Relaxed);
                 if check.missing {
                     self.notice(
                         "The check needs a program that is not installed here, so this is not tested.",
@@ -872,7 +906,7 @@ impl Agent {
             }
             if circles.lost() {
                 self.failed = true; // so it thinks longer from here on
-                self.notice("No progress for a while. Asking the model to stop and think.");
+                self.notice("Many steps without an end. Asking the model to stop and think.");
                 self.push(Message::user(STEP_BACK));
             }
         }
@@ -885,23 +919,31 @@ impl Agent {
         // `cargo test` and others are happy with no tests at all.
         let none =
             self.tools.last_check.lock().unwrap().as_ref().is_some_and(|c| c.ok && c.passed == Some(0));
+        let jvm = |c: &String| c.contains("gradlew test") || c.starts_with("mvn ");
+        let none = none
+            || self.tools.check.as_ref().is_some_and(jvm)
+                && !touchdown_brain::has_jvm_tests(&self.tools.root);
         if self.tools.builds || none { Outcome::Builds } else { Outcome::Passed }
     }
 
     /// The check fails at the end. If it passed before the second look sent the work back, the files go
     /// back to that point: a repair must not leave things worse than they were.
     fn failing(&mut self) -> Outcome {
-        let good = self.look.take().filter(|l| l.rounds > 0).map(|l| l.good);
+        let good = self.look.take().filter(|l| l.rounds > 0 && !l.more).map(|l| l.good);
         let (Some(good), Some(undo)) = (good, self.undo.clone()) else { return Outcome::Failing };
-        let touched = self.tools.touched.lock().unwrap().clone();
-        match undo.put_back(&good, &touched) {
+        // What a command, a helper or the user wrote meanwhile cannot be told apart from the repair.
+        match undo.put_back(&good, |f| self.tools.only_ours(&undo, &good, f)) {
             Ok(files) if !files.is_empty() => {
                 self.notice("The repair after the second look broke the check, so it was taken back.");
                 self.push(Message::user(format!(
                     "(Touchdown put these files back to how they were when the check last passed: {})",
                     files.join(", ")
                 )));
-                self.passed()
+                match self.tools.run_check() {
+                    _ if self.tools.cancel.is_stopped() => Outcome::Stopped,
+                    Some(c) if c.ok => self.passed(),
+                    _ => Outcome::Failing,
+                }
             }
             _ => Outcome::Failing,
         }
@@ -959,8 +1001,9 @@ impl Agent {
                     return false;
                 }
                 if let Some(l) = &mut self.look {
-                    (l.rounds, l.good) = (rounds + 1, now);
+                    (l.rounds, l.good, l.more) = (rounds + 1, now, false);
                 }
+                self.tools.forget_writes();
                 self.push(Message::user(self.tools.redactor.clean(&text)));
                 return true;
             }
@@ -986,14 +1029,14 @@ impl Agent {
         if self.look.is_none() {
             let change = tools.redactor.clean(&undo.patch(before, now)?);
             let tests = looker.write(&mut place, &commit, &change);
-            self.look = Some(Looked { tests: None, rounds: 0, good: now.into() });
+            self.look = Some(Looked { tests: None, rounds: 0, good: now.into(), more: false });
             let tests = tests?;
             self.look.as_mut().unwrap().tests = tests;
         }
         let Some(tests) = self.look.as_ref().and_then(|l| l.tests.as_ref()) else {
             return Ok(Seen::Nothing("no usable tests were written".into()));
         };
-        looker.judge(tests, &mut place, &commit, &undo.old_files(before, now)?)
+        looker.judge(tests, &mut place, &commit, &Span { undo, before, now })
     }
 
     /// Lets a Stop hook send the agent back to work, at most three times in one turn.
@@ -1014,6 +1057,9 @@ impl Agent {
 
     fn read_inbox(&mut self) {
         let typed: Vec<String> = self.inbox.lock().unwrap().drain(..).collect();
+        if let Some(l) = self.look.as_mut().filter(|_| !typed.is_empty()) {
+            l.more = true;
+        }
         for t in typed {
             self.ui().event(Event::Steered(t.clone()));
             *self.tools.request.lock().unwrap() += &format!("\n{t}");
@@ -1057,6 +1103,10 @@ impl Agent {
             crate::Answer::No(_) => Err(format!("Stopped at your spending limit of {}.", d(limit))),
             _ => {
                 router.config.write().unwrap().spend_limit_usd = spent + limit.max(0.01);
+                if std::mem::take(&mut self.limit_near) > 0.0 {
+                    self.session.add(&Message::user(LIMIT_RAISED));
+                    self.history.push(Message::user(LIMIT_RAISED));
+                }
                 Ok(())
             }
         }

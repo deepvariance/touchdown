@@ -34,6 +34,15 @@ const MAX_OUTPUT: usize = 30_000;
 /// A whole check that is faster than this may run again just to look for flaky tests.
 const QUICK: Duration = Duration::from_secs(20);
 
+/// How the edit tools left a file.
+struct Wrote {
+    /// Its content before the first edit, as a hash. `None` if there was no file.
+    first: Option<u64>,
+    last: u64,
+    /// Nobody else wrote to it between the edits.
+    alone: bool,
+}
+
 pub struct Tools {
     pub root: PathBuf,
     pub brain: Mutex<Brain>,
@@ -56,6 +65,8 @@ pub struct Tools {
     pub request: Mutex<String>,
     /// Files that tools changed in this conversation.
     pub touched: Mutex<BTreeSet<String>>,
+    /// What the edit tools wrote in this turn, or since the second look sent the work back.
+    wrote: Mutex<HashMap<String, Wrote>>,
     /// The last run of the check in this conversation, and whether files changed since.
     pub last_check: Mutex<Option<Checked>>,
     /// Counted for the log.
@@ -376,6 +387,7 @@ impl Tools {
             unchecked: Default::default(),
             same_job: Default::default(),
             touched: Default::default(),
+            wrote: Default::default(),
             last_check: Default::default(),
             tally: Default::default(),
             self_checked: Default::default(),
@@ -433,7 +445,7 @@ impl Tools {
         if let Some(at) = calls.iter().zip(&results).rposition(|x| edited(&x))
             && let Some(new) = self.quick_problems()
         {
-            results[at].text += &format!("\n(New problems found by a quick check:)\n{new}");
+            results[at].text += &new;
         }
         results
     }
@@ -456,6 +468,12 @@ impl Tools {
         }
         let all = if o.code == Some(0) { vec![] } else { crate::results::problems(&shell::plain(&o.text)) };
         let mut known = self.problems.lock().unwrap();
+        let title = match &*known {
+            Some(_) => "New problems found by a quick check:",
+            None => {
+                "Problems that a quick check finds in the changed files. Some may be older than your change:"
+            }
+        };
         let touched = self.touched.lock().unwrap();
         let new: Vec<&String> = all
             .iter()
@@ -469,7 +487,26 @@ impl Tools {
             .collect();
         let text = new.into_iter().cloned().collect::<Vec<_>>().join("\n");
         *known = Some(all.into_iter().map(|x| x.0).collect());
-        (!text.is_empty()).then(|| self.redactor.clean(&text))
+        (!text.is_empty()).then(|| format!("\n({title})\n{}", self.redactor.clean(&text)))
+    }
+
+    /// Forgets what belongs to one turn.
+    pub(crate) fn new_turn(&self) {
+        self.same_job.store(false, Ordering::Relaxed);
+        self.forget_writes();
+    }
+
+    /// From here on, `only_ours` counts anew.
+    pub(crate) fn forget_writes(&self) {
+        self.wrote.lock().unwrap().clear();
+    }
+
+    /// Whether nobody but the edit tools changed this file since `then`: no command, no helper, no user.
+    pub(crate) fn only_ours(&self, undo: &Checkpoints, then: &str, path: &str) -> bool {
+        let wrote = self.wrote.lock().unwrap();
+        let Some(w) = wrote.get(path) else { return false };
+        let now = fs::read(self.root.join(path)).ok().map(|b| hash(&b));
+        w.alone && now == Some(w.last) && undo.content(then, path).map(|b| hash(&b)) == w.first
     }
 
     /// The conversation lost some of its text, so a file must be sent again when it is asked for.
@@ -939,13 +976,20 @@ impl Tools {
         }
     }
 
-    fn save(&self, full: &Path, text: &str) -> Result<()> {
+    fn save(&self, full: &Path, old: Option<&[u8]>, text: &str) -> Result<()> {
         if let Some(d) = full.parent() {
             fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
         }
         fs::write(full, text).map_err(|e| format!("{}: {e}", full.display()))?;
         self.seen.lock().unwrap().insert(full.into(), hash(text.as_bytes()));
         self.touched.lock().unwrap().insert(self.shown(full));
+        let (old, now) = (old.map(hash), hash(text.as_bytes()));
+        let mut wrote = self.wrote.lock().unwrap();
+        let w = wrote.entry(self.shown(full)).or_insert(Wrote { first: old, last: now, alone: true });
+        // Somebody else changed it between two edits.
+        w.alone &= w.first == old && w.last == now || old == Some(w.last);
+        w.last = now;
+        drop(wrote);
         if !is_prose(full) {
             self.unchecked.store(true, Ordering::Relaxed);
         }
@@ -966,15 +1010,17 @@ impl Tools {
         if new.contains("[hidden secret]") && !text.contains("[hidden secret]") {
             return Err("`new` contains the placeholder [hidden secret]. Leave the line with the secret out of the edit.".into());
         }
-        let crlf = text.contains("\r\n");
+        // A file with both kinds of line ends may have exactly these lines as they are.
+        let crlf = text.contains("\r\n") && !(old.contains('\n') && text.contains(old));
         let fix = |s: &str| if crlf && !s.contains("\r\n") { s.replace('\n', "\r\n") } else { s.to_string() };
         let (old, new) = (fix(old), fix(new));
-        let updated = match text.matches(&old).count() {
+        let at = places(&text, &old);
+        let updated = match at.len() {
             1 => text.replacen(&old, &new, 1),
             0 => loose_replace(&text, &old, &new).ok_or_else(|| not_found(p, &text, &old))?,
             _ if truthy(a, "all") => text.replace(&old, &new),
             n => {
-                let at: Vec<String> = places(&text, &old).iter().take(20).map(usize::to_string).collect();
+                let at: Vec<String> = at.iter().take(20).map(usize::to_string).collect();
                 return Err(format!(
                     "`old` appears {n} times in {p}, on lines {}. Add more surrounding lines, or set `all`.",
                     at.join(", ")
@@ -986,7 +1032,7 @@ impl Tools {
         }
         let d = diff(&text, &updated);
         self.may_change(&format!("Edit {p}?"), &show(&d), "edit files")?;
-        self.save(&full, &updated)?;
+        self.save(&full, Some(text.as_bytes()), &updated)?;
         let (plus, minus) = counts(&d);
         Ok(Out {
             text: format!("Edited {p}.{}", self.tests_of(&full)),
@@ -1001,6 +1047,7 @@ impl Tools {
         let (p, content) = (text_arg(a, "path")?, text_arg(a, "content")?);
         let full = self.path(p, true)?;
         let mut new_file = false;
+        let mut bytes = None;
         let old = match fs::read(&full) {
             Ok(b) => {
                 match self.seen.lock().unwrap().get(&full) {
@@ -1010,7 +1057,9 @@ impl Tools {
                     }
                     _ => {}
                 }
-                String::from_utf8_lossy(&b).into_owned()
+                let text = String::from_utf8_lossy(&b).into_owned();
+                bytes = Some(b);
+                text
             }
             Err(_) => {
                 new_file = true;
@@ -1022,7 +1071,7 @@ impl Tools {
         }
         let d = diff(&old, content);
         self.may_change(&format!("Write {p}?"), &show(&d), "edit files")?;
-        self.save(&full, content)?;
+        self.save(&full, bytes.as_deref(), content)?;
         let (plus, minus) = counts(&d);
         Ok(Out {
             text: format!("Wrote {p}.{}", self.tests_of(&full)),
@@ -1205,6 +1254,11 @@ impl Tools {
         if o.code == Some(0) && whole {
             self.unchecked.store(false, Ordering::Relaxed);
             self.self_checked.store(true, Ordering::Relaxed);
+        } else if whole && self.self_checked.swap(false, Ordering::Relaxed) {
+            // It passed before, so something changed it in a way nobody noticed, such as a script. A run
+            // that only looks, without any edit, stays the user's business.
+            let edits = self.tally.lock().unwrap().edits;
+            self.unchecked.fetch_or(edits > 0, Ordering::Relaxed);
         }
         let mut text = shell::plain(&o.text);
         let took = format!("{:.1}s", o.took.as_secs_f64());
@@ -1316,6 +1370,11 @@ impl Tools {
     /// Runs the project's own check. A test that fails is tried again before anybody is told, because
     /// a test that fails now and then says nothing about the change.
     pub fn run_check(&self) -> Option<Check> {
+        self.check_from(false)
+    }
+
+    /// The same, but with `near` a new failure in the closest tests is reported before the rest has run.
+    pub(crate) fn check_from(&self, near: bool) -> Option<Check> {
         let line = self.check.as_deref()?;
         if !self.boxed && !self.may_run_open(line) {
             self.ui.event(Event::Notice(format!(
@@ -1329,7 +1388,7 @@ impl Tools {
         self.ui.event(Event::ToolStart { id, title: title.clone(), name: "check".into(), path: None });
         let mut hint = String::new();
         let began = Instant::now();
-        let (done, summary) = match self.check_twice(id, line, &mut hint) {
+        let (done, summary) = match self.check_twice(id, line, near, &mut hint) {
             Ok(r) => r,
             Err(e) => (Check { text: e.clone(), ..Check::default() }, e),
         };
@@ -1385,7 +1444,7 @@ impl Tools {
         crate::results::near(line, &self.root, &files, &tests)
     }
 
-    fn check_twice(&self, id: u64, line: &str, hint: &mut String) -> Result<(Check, String)> {
+    fn check_twice(&self, id: u64, line: &str, near: bool, hint: &mut String) -> Result<(Check, String)> {
         let minutes = self.router.config.read().unwrap().check_minutes.clamp(0.01, 24.0 * 60.0);
         let run = |line: &str| {
             let how = How { boxed: self.boxed, ..How::default() };
@@ -1403,8 +1462,9 @@ impl Tools {
             self.ui.event(Event::ToolProgress { id, text: text.into() });
         };
         // When the whole check is slow, the closest tests can tell sooner that something is wrong.
-        // Passing them proves nothing yet: the whole check always follows.
-        if let Some(few) = self.closest_tests(line) {
+        // Passing them proves nothing yet, so the whole check follows. It also follows when they fail as
+        // they did the last time: alone, tests can fail that pass in the whole check.
+        if let Some(few) = self.closest_tests(line).filter(|_| near) {
             again("The closest tests first");
             let o = run(&few)?;
             took += o.took;
@@ -1412,15 +1472,14 @@ impl Tools {
             let mut c = self.results(false, &text);
             if o.code.is_some_and(|c| c != 0) && !c.failed.is_empty() {
                 let known = c.failed.iter().all(|f| self.confirmed.lock().unwrap().contains(f));
-                let sure = known
-                    || match crate::results::only(line, &c.failed) {
-                        Some(l) => {
-                            let o = run(&l)?;
-                            took += o.took;
-                            o.code != Some(0)
-                        }
-                        None => false,
-                    };
+                let sure = match crate::results::only(line, &c.failed).filter(|_| !known) {
+                    Some(l) => {
+                        let o = run(&l)?;
+                        took += o.took;
+                        o.code != Some(0)
+                    }
+                    None => false,
+                };
                 if sure {
                     c.passed = None;
                     *hint =

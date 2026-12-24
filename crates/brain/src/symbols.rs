@@ -23,27 +23,27 @@ const RULES: &[Rules] = &[
     Rules {
         name: "Rust",
         extensions: &["rs"],
-        pattern: r#"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:default\s+)?(?:const\s+)?(?:async\s+)?(?:(?:unsafe|safe)\s+)?(?:extern\s+(?:"[^"]*"\s+)?)?(?:fn|struct|enum|trait|type|mod|union|macro_rules!|const|static)\s+(?:(?:mut|ref)\s+)?([A-Za-z_]\w*)"#,
+        pattern: r#"^\s*(?:#\[.*?\]\s*)*(?:pub(?:\([^)]*\))?\s+)?(?:default\s+)?(?:const\s+)?(?:async\s+)?(?:(?:unsafe|safe)\s+)?(?:extern\s+(?:"[^"]*"\s+)?)?(?:fn|struct|enum|trait|type|mod|union|macro_rules!|const|static)\s+(?:(?:mut|ref)\s+)?(?:r#)?([A-Za-z_]\w*)"#,
     },
     Rules {
         name: "Python",
         extensions: &["py", "pyi"],
-        pattern: r"^\s*(?:async\s+)?(?:def|class)\s+([A-Za-z_]\w*)|^([A-Z][A-Z0-9_]{2,})\s*(?::[^=]+)?=",
+        pattern: r"^\s*(?:async\s+)?(?:def|class)\s+([A-Za-z_]\w*)\s*[(:\[]|^([A-Z][A-Z0-9_]{2,})\s*(?::[^=]+)?=",
     },
     Rules {
         name: "JavaScript/TypeScript",
         extensions: &["js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts", "vue", "svelte"],
-        pattern: r"^\s*(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(?:function\*?|class|interface|type|(?:const\s+)?enum|namespace)\s+([A-Za-z_$][\w$]*)|^(?:export\s+)?(?:declare\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)",
+        pattern: r"^\s*(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(?:function\*?|class|interface|type|(?:const\s+)?enum|namespace)\s+([A-Za-z_$][\w$]*)|^(?:export\s+)?(?:declare\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)|^(?:module\.)?exports\.([A-Za-z_$][\w$]*)\s*=(?:[^=]|$)|^[A-Za-z_$][\w$.]*\.prototype\.([A-Za-z_$][\w$]*)\s*=(?:[^=]|$)",
     },
     Rules {
         name: "Go",
         extensions: &["go"],
-        pattern: r"^(?:func\s+(?:\([^)]*\)\s*)?|type\s+|var\s+|const\s+)([A-Za-z_]\w*)",
+        pattern: r"^(?:func\s+(?:\([^)]*\)\s*)?|type\s+|var\s+|const\s+)([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)",
     },
     Rules {
         name: "Java/Kotlin/C#",
         extensions: &["java", "kt", "kts", "cs", "scala"],
-        pattern: r"^\s*(?:[a-z]+\s+)*(?:class|interface|enum|record|object|trait|struct|def)\s+([A-Za-z_]\w*)|^\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:[a-z]+\s+)*fun\s+(?:<.*?>\s+)?(?:[\w<>?, *.:]*\.)?([A-Za-z_]\w*)\s*\(|^\s+(?:(?:public|private|protected|internal|static|final|override|async|virtual|abstract|synchronized)\s+)+[\w<>\[\],.? ]+\s+([A-Za-z_]\w*)\s*\(",
+        pattern: r"^\s*(?:[a-z-]+\s+)*(?:class|@?interface|enum|record|trait|struct|def)\s+([A-Za-z_]\w*)|^\s*(?:[a-z]+\s+)*object\s+([A-Za-z_]\w*)\s*(?:[{:(]|extends\b|with\b|$)|^\s*(?:[a-z]+\s+)*const\s+val\s+([A-Za-z_]\w*)|^(?:[a-z]+\s+)*va[lr]\s+([A-Za-z_]\w*)|^\s+(?:(?:public|private|protected)\s+)?(?:static\s+final|final\s+static)\s+[\w<>\[\],.? ]+\s+([A-Za-z_]\w*)\s*=|^\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:[a-z]+\s+)*fun\s+(?:<.*?>\s+)?(?:[\w<>?, *.:]*\.)?([A-Za-z_]\w*)\s*\(|^\s+(?:(?:public|private|protected|internal|static|final|override|async|virtual|abstract|synchronized)\s+)+[\w<>\[\],.? ]+\s+([A-Za-z_]\w*)\s*\(",
     },
     Rules {
         name: "C/C++",
@@ -148,9 +148,14 @@ pub fn language(path: &Path) -> Option<&'static str> {
     rule_for(path).map(|i| RULES[i].name)
 }
 
-/// Full Unicode classes make each pattern take megabytes; code names rarely need them.
+/// Full Unicode classes make each pattern take megabytes, so these ranges stand in for all letters
+/// beyond ASCII.
 fn compile(pattern: &str) -> Regex {
-    let small = pattern.replace(r"\w", "[0-9A-Za-z_]").replace(r"\s", r"[ \t]");
+    const MORE: &str = r"\x{C0}-\x{1FFF}\x{2C00}-\x{2DFF}\x{3040}-\x{D7FF}";
+    let small = pattern
+        .replace(r"\w", &format!("[0-9A-Za-z_{MORE}]"))
+        .replace("[A-Za-z_", &format!("[A-Za-z_{MORE}"))
+        .replace(r"\s", r"[ \t]");
     Regex::new(&small).expect("built-in pattern")
 }
 
@@ -353,6 +358,27 @@ enum class Kind {
         assert_eq!(names("a.kt", text), ["pick", "shout", "second", "Screen", "Go", "Kind"]);
         let text = "class A\n{\n    Task<int> Run<T>(T a)\n    {\n        await Go(a);\n    int Two(int a) => a * 2;\n";
         assert_eq!(names("a.cs", text), ["A", "Run", "Two"]);
+    }
+
+    #[test]
+    fn words_that_only_look_like_definitions() {
+        let text = "\"\"\"The\n    class that holds it, or\n    def of the word\n\"\"\"\nclass A:\n    def größe(self):\n";
+        assert_eq!(names("a.py", text), ["A", "größe"]);
+        let text = "class A {\n    void Click(\n        object sender,\n        object e)\n    {\n    object field = 1;\n";
+        assert_eq!(names("a.cs", text), ["A", "Click"]);
+    }
+
+    #[test]
+    fn less_common_definitions() {
+        let text = "#[derive(Debug)] pub struct A;\nfn r#type() {}\n#[test] fn b() {}";
+        assert_eq!(names("a.rs", text), ["A", "type", "b"]);
+        let text = "exports.one = 1;\nmodule.exports.two = function () {};\nFoo.prototype.three = f;\nif (x) {}\nexports.four == 4;";
+        assert_eq!(names("a.js", text), ["one", "two", "three"]);
+        let text = "public @interface Note {\npublic non-sealed class B {\n    private static final Map<String, X> TABLE = f();\n    static final int MAX = 3;";
+        assert_eq!(names("A.java", text), ["Note", "B", "TABLE", "MAX"]);
+        let text = "const val MAX = 3\nprivate val table = 1\ncompanion object {\n    const val INNER = 1\n    val local = 2\ndata object Empty\nobject Main : App() {";
+        assert_eq!(names("a.kt", text), ["MAX", "table", "INNER", "Empty", "Main"]);
+        assert_eq!(names("a.go", "var a, b int\nfunc F[T any, U any](x T) {"), ["a", "b", "F"]);
     }
 
     #[test]

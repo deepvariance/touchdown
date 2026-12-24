@@ -1,6 +1,7 @@
 //! Finds the text an edit means, and says where the closest text is when it does not match.
 
 /// Matches whole lines while ignoring spaces at line ends and a shared difference in indentation.
+/// `None` when it is not certain which lines are meant or how far in the new ones belong.
 pub(crate) fn loose_replace(text: &str, old: &str, new: &str) -> Option<String> {
     const ENDS: [char; 2] = ['\r', '\n'];
     let lines: Vec<&str> = text.split_inclusive('\n').collect();
@@ -23,17 +24,25 @@ pub(crate) fn loose_replace(text: &str, old: &str, new: &str) -> Option<String> 
     }
     let have = &lines[at + first][..indent(lines[at + first])];
     let gave = &want[first][..indent(want[first])];
-    // Some files mix both kinds of line ends, so the replaced lines decide.
-    let end = if lines[at].ends_with("\r\n") { "\r\n" } else { "\n" };
-    let mut middle: String = new
-        .trim_matches(ENDS)
-        .lines()
-        .map(|l| match l.strip_prefix(gave) {
-            _ if l.trim().is_empty() => end.to_string(),
-            Some(rest) => format!("{have}{rest}{end}"),
-            None => format!("{l}{end}"),
-        })
-        .collect();
+    // Some files mix both kinds of line ends, so the replaced lines decide. The last one may have none.
+    let crlf = lines[at].ends_with("\r\n") || !lines[at].ends_with('\n') && text.contains("\r\n");
+    let end = if crlf { "\r\n" } else { "\n" };
+    let mut middle = String::new();
+    let breaks = |s: &str| s.matches('\n').count();
+    // Blank lines around the text are not part of the match, so only additional ones are written.
+    let around = |s: &str| {
+        let rest = s.trim_start_matches(ENDS);
+        (breaks(&s[..s.len() - rest.len()]), breaks(&rest[rest.trim_end_matches(ENDS).len()..]))
+    };
+    let (was, now) = (around(old), around(new));
+    middle += &end.repeat(now.0.saturating_sub(was.0));
+    for l in new.trim_matches(ENDS).lines() {
+        if !l.trim().is_empty() {
+            middle += &shifted(l, gave, have)?;
+        }
+        middle += end;
+    }
+    middle += &end.repeat(now.1.saturating_sub(was.1));
     let after = at + want.len();
     if !lines[after - 1].ends_with('\n') {
         middle.truncate(middle.len().saturating_sub(end.len()));
@@ -41,9 +50,34 @@ pub(crate) fn loose_replace(text: &str, old: &str, new: &str) -> Option<String> 
     Some(lines[..at].concat() + &middle + &lines[after..].concat())
 }
 
-/// The lines, from 1, on which `old` begins.
+/// Moves a line as far as the first line has to move: from the indentation `gave` to `have`.
+fn shifted(line: &str, gave: &str, have: &str) -> Option<String> {
+    let (space, words) = line.split_at(line.len() - line.trim_start().len());
+    if let Some(deeper) = space.strip_prefix(gave) {
+        // Tabs after spaces, or spaces after tabs, would put the line at a level nobody meant. One
+        // space is common in comments.
+        let mixed = |a: char, b: char| have.contains(a) && deeper.contains(b);
+        if deeper != " " && (mixed('\t', ' ') || mixed(' ', '\t')) {
+            return None;
+        }
+        return Some(format!("{have}{deeper}{words}"));
+    }
+    // Further out than the first line: the same step out from where the file has it.
+    let step = gave.strip_prefix(space)?;
+    Some(format!("{}{words}", have.strip_suffix(step)?))
+}
+
+/// The lines, from 1, on which `old` begins. Places that overlap count as two.
 pub(crate) fn places(text: &str, old: &str) -> Vec<usize> {
-    text.match_indices(old).map(|(i, _)| text[..i].matches('\n').count() + 1).collect()
+    let (mut out, mut from, mut line) = (vec![], 0, 1);
+    let Some(first) = old.chars().next() else { return out };
+    while let Some(i) = text[from..].find(old) {
+        line += text[from..from + i].matches('\n').count();
+        out.push(line);
+        from += i + first.len_utf8();
+        line += (first == '\n') as usize;
+    }
+    out
 }
 
 /// How alike two lines are, from 0 to 1: the share of letter pairs they have in common.
@@ -120,7 +154,68 @@ mod tests {
     }
 
     #[test]
+    fn loose_edits_move_every_line_by_the_same_step() {
+        // The model left out four spaces everywhere; `else` stands further out than the first line.
+        let text = "def f():\n    if a:\n        x()\n    y()\n";
+        let got = loose_replace(text, "    x()\ny()", "    x()\nelse:\n    z()\ny()").unwrap();
+        assert_eq!(got, "def f():\n    if a:\n        x()\n    else:\n        z()\n    y()\n");
+        // Too many spaces are taken away again.
+        assert_eq!(loose_replace("  a\nb\n", "    a\n  b", "    c\n  d").unwrap(), "  c\nd\n");
+        // No place is that far out, so nothing is guessed.
+        assert!(loose_replace("a\n", "    a", "    a\nb").is_none());
+        assert!(loose_replace("\ta\n", "a", "a\n    b").is_none(), "spaces in a file with tabs");
+        assert_eq!(loose_replace("\t/** a\n", "/** a", "/** a\n * b").unwrap(), "\t/** a\n\t * b\n");
+    }
+
+    #[test]
+    fn a_shifted_edit_gives_what_the_exact_one_gives() {
+        let mut seed = 7_u64;
+        let mut roll = |n: u64| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) % n
+        };
+        let mut moved = 0;
+        for _ in 0..20_000 {
+            let unit = if roll(2) == 0 { "    " } else { "\t" };
+            // Every line is unlike all others, so there is one place only.
+            let mut block = |name: &str, n: u64| -> Vec<String> {
+                (0..n).map(|i| format!("{}{name}{i}", unit.repeat(1 + roll(4) as usize))).collect()
+            };
+            let (file, new) = (block("line", 6), block("new", 4));
+            let text = file.join("\n") + "\n";
+            let (old, new) = (file[2..4].join("\n"), new.join("\n"));
+            let right = text.replacen(&old, &new, 1);
+            assert_eq!(loose_replace(&text, &old, &new).unwrap(), right);
+            // The same edit, one level too far out or in.
+            let out = |s: &str| s.lines().map(|l| &l[unit.len()..]).collect::<Vec<_>>().join("\n");
+            let into = |s: &str| s.lines().map(|l| format!("{unit}{l}")).collect::<Vec<_>>().join("\n");
+            for (old, new) in [(out(&old), out(&new)), (into(&old), into(&new))] {
+                if let Some(got) = loose_replace(&text, &old, &new) {
+                    assert_eq!(got, right, "{text}\n--\n{old}\n--\n{new}");
+                    moved += 1;
+                }
+            }
+        }
+        assert!(moved > 30_000, "{moved}");
+    }
+
+    #[test]
+    fn blank_lines_around_an_edit_stay() {
+        assert_eq!(loose_replace("a \nb\n", "a\n", "x\n\n").unwrap(), "x\n\nb\n");
+        assert_eq!(loose_replace("a \nb\n", "a\n", "\nx\n").unwrap(), "\nx\nb\n");
+        assert_eq!(loose_replace("a \nb\n", "\na\n", "\nx\n").unwrap(), "x\nb\n");
+    }
+
+    #[test]
+    fn overlapping_places_are_counted() {
+        assert_eq!(places("a\na\na\n", "a\na"), [1, 2]);
+        assert_eq!(places("\n\n\nx", "\n\n"), [1, 2]);
+        assert_eq!(places("éé é", "é"), [1, 1, 1]);
+    }
+
+    #[test]
     fn loose_edits_keep_the_files_line_ends() {
+        assert_eq!(loose_replace("a\r\n  b", "b", "x\ny").unwrap(), "a\r\n  x\r\n  y");
         assert_eq!(
             loose_replace("  a \r\n  b\r\nc\r\n", "a\r\nb", "x\r\n\r\ny").unwrap(),
             "  x\r\n\r\n  y\r\nc\r\n"

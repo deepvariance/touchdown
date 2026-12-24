@@ -10,7 +10,7 @@ mod detect;
 mod map;
 mod symbols;
 
-pub use detect::{build_command, check_command};
+pub use detect::{build_command, check_command, has_jvm_tests};
 pub use map::{FileInfo, Map};
 pub use symbols::{Definition, language};
 

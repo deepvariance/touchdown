@@ -232,8 +232,17 @@ fn detects_more_test_tools() {
         (
             &[("CMakeLists.txt", "")],
             ("build/CTestTestfile.cmake", ""),
-            "ctest --test-dir build --output-on-failure",
+            "cmake --build build && ctest --test-dir build --output-on-failure",
         ),
+        (&[("vendor/bin/pest", "")], ("tests/a.php", ""), "vendor/bin/pest"),
+        (
+            &[("deno.jsonc", "{ // a\n}")],
+            ("deno.json", r#"{"tasks": {"test": "deno test -A"}}"#),
+            "deno task test",
+        ),
+        // Alone, `dotnet test` would only look at the project in the root.
+        (&[("app.csproj", "")], ("t/t.csproj", "Microsoft.NET.Test.Sdk"), "dotnet test t/t.csproj"),
+        (&[("src/app.csproj", "")], ("t.csproj", "Microsoft.NET.Test.Sdk"), "dotnet test"),
         (&[("Makefile", "test := 1\n")], ("GNUmakefile", "test: a\n"), "make test"),
     ];
     for (i, (before, last, want)) in cases.iter().enumerate() {
@@ -255,6 +264,8 @@ fn falls_back_to_a_build() {
     let p = t.join("p");
     let put = |f: &str, text: &str| fs::write(p.join(f), text).unwrap();
     assert_eq!(build_command(&p), None);
+    put("app.csproj", "");
+    assert_eq!(build_command(&p).unwrap(), "dotnet build");
     put("Makefile", "build := out\ncheck: a\n");
     assert_eq!(build_command(&p).unwrap(), "make check");
     put("Makefile", "check: a\nbuild: a\n");

@@ -70,13 +70,17 @@ pub fn only(line: &str, failed: &[String]) -> Option<String> {
     }
 }
 
-/// Whether a command the agent runs is the project's check, apart from how much it prints.
+/// Whether a command the agent runs is the project's check. How much it prints makes no difference, but
+/// only where `-v` is known to mean that: `npm test -v` and `make test -v` print a version and test nothing.
 pub fn same(check: &str, line: &str, root: &Path) -> bool {
     let words = |l: &str| -> Vec<String> {
         let here = format!("cd {} && ", root.display());
         let l = l.trim();
         let l = l.strip_prefix(&here).unwrap_or(l).trim_end_matches("2>&1").trim();
-        let quiet = |w: &&str| !matches!(*w, "-q" | "--quiet" | "-v" | "-vv" | "--verbose");
+        static SAFE: OnceLock<Regex> = OnceLock::new();
+        let safe = r"^(cargo test|go test|(\S*python[\d.]* -m )?pytest|\S*python[\d.]* -m unittest)( |$)";
+        let safe = SAFE.get_or_init(|| Regex::new(safe).expect("built-in pattern")).is_match(l);
+        let quiet = |w: &&str| !safe || !matches!(*w, "-q" | "--quiet" | "-v" | "-vv" | "--verbose");
         // `npm run test` is `npm test`.
         let mut w: Vec<String> = l.split_whitespace().filter(quiet).map(String::from).collect();
         if w.len() > 2 && matches!(w[0].as_str(), "npm" | "pnpm" | "yarn") && w[1] == "run" {
@@ -183,7 +187,7 @@ pub fn quick(root: &Path) -> Option<&'static str> {
 /// The lines that name a problem: without numbers, to know them again after lines moved, and whole.
 pub fn problems(text: &str) -> Vec<(String, String)> {
     static PLACE: OnceLock<Regex> = OnceLock::new();
-    let place = PLACE.get_or_init(|| Regex::new(r"^\S*\.\w+[:(]\d+").expect("built-in pattern"));
+    let place = PLACE.get_or_init(|| Regex::new(r"^(?:vet: )?\S*\.\w+[:(]\d+").expect("built-in pattern"));
     text.lines()
         .filter(|l| place.is_match(l) && !l.contains(": warning"))
         .map(|l| (l.chars().filter(|c| !c.is_ascii_digit()).collect(), crate::text::one_line(l, 400)))

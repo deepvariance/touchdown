@@ -841,22 +841,11 @@ fn a_failed_edit_shows_the_closest_text() {
 
 #[test]
 fn a_file_that_did_not_change_is_not_sent_again() {
-    let long = "a line of text that takes some room\n".repeat(100);
+    let long = "a line of text that takes some room\n".repeat(100) + "the end\n";
     let read = || Reply::call("read_file", json!({"path": "a.txt"}));
     let b = Bed::script(
         &[("a.txt", &long)],
-        vec![
-            read(),
-            read(),
-            read(),
-            edit(
-                "a.txt",
-                format!("{}\n", "a line of text that takes some room\n".repeat(99)).trim_end(),
-                "short",
-            ),
-            read(),
-            Reply::text("ok"),
-        ],
+        vec![read(), read(), read(), edit("a.txt", "the end", "short"), read(), Reply::text("ok")],
     );
     let mut a = b.agent();
     a.turn("look").unwrap();
@@ -1250,7 +1239,7 @@ fn passing_tests_are_no_circle() {
         )
     });
     b.agent().turn("look").unwrap();
-    assert!(!said(&b, "No progress for a while"));
+    assert!(!said(&b, "Many steps without an end"));
 }
 
 #[test]
@@ -1321,4 +1310,232 @@ fn commits_work_in_a_worktree_of_a_bare_repository() {
     let log = git(&dir.join("work"), &["log", "--format=%s"]);
     assert_eq!(log.lines().collect::<Vec<_>>(), ["three", "two", "one"], "{:?}", b.tool_results());
     fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A project whose check is `make test`, which wants a 2 in `a.cfg`.
+fn wants_two(answers: Vec<Reply>) -> (Bed, Agent) {
+    let files = [
+        ("Makefile", "test:\n\t@grep -q 2 a.cfg\n"),
+        ("a.cfg", "1\n"),
+        ("s.py", "open('a.cfg', 'w').write('9')\n"),
+    ];
+    let b = Bed::script(&files, answers);
+    let a = b.agent();
+    (b, a)
+}
+
+fn shell(line: &str) -> Reply {
+    Reply::call("shell", json!({"command": line}))
+}
+
+#[test]
+fn only_a_real_run_counts_as_the_check() {
+    // `make -v` prints its version and tests nothing.
+    let (b, mut a) = wants_two(vec![edit("a.cfg", "1", "3"), shell("make test -v"), Reply::text("Passes.")]);
+    b.router.config.write().unwrap().max_fix_rounds = 0;
+    assert_eq!(a.turn("make it 2").unwrap(), Outcome::Failing);
+}
+
+#[test]
+fn the_last_run_of_the_check_decides() {
+    let script = vec![
+        edit("a.cfg", "1", "2"),
+        shell("make test"),
+        shell("python3 s.py"),
+        shell("make test"),
+        Reply::text("The tests fail now."),
+    ];
+    let (b, mut a) = wants_two(script);
+    b.router.config.write().unwrap().max_fix_rounds = 0;
+    assert_eq!(a.turn("make it 2").unwrap(), Outcome::Failing);
+    // Whoever only asks what the tests say gets an answer and no repair.
+    let (b, mut a) = wants_two(vec![shell("make test"), Reply::text("They fail.")]);
+    assert_eq!(a.turn("do the tests pass?").unwrap(), Outcome::Finished);
+    assert_eq!(b.chats().len(), 2);
+}
+
+#[test]
+fn going_on_still_tests_and_knows_the_request() {
+    let limit = r#"{"error":{"type":"insufficient_quota","message":"Limit reached.","retry_after_s":7200}}"#;
+    let stop = || Reply::Raw(429, limit.into());
+    let script = vec![
+        edit("calc.py", "a - b", "a * 7"),
+        stop(),
+        stop(),
+        Reply::text("Done."),
+        edit("calc.py", "a * 7", "a + b"),
+        Reply::text("Now it is."),
+    ];
+    let b = Bed::script(&calc(), script);
+    let mut a = b.agent();
+    assert!(a.turn("fix add").is_err());
+    assert!(a.go_on().is_err());
+    let id = a.session_id().to_string();
+    drop(a);
+    let mut a = b.agent_with(|o| o.resume = Some(id));
+    assert_eq!(a.go_on().unwrap(), Outcome::Passed);
+    assert_eq!(*a.tools.request.lock().unwrap(), "fix add");
+    assert!(b.chats().last().unwrap()["messages"].to_string().contains("Automatic check"));
+}
+
+/// Like `looked`, but the first repair is `calls` and then the model gives up.
+fn repaired(calls: Vec<(String, serde_json::Value)>) -> (Bed, Agent) {
+    let main = vec![
+        edit("calc.py", "a - b", "a * b"),
+        Reply::text("Fixed."),
+        Reply::Calls(String::new(), calls),
+        Reply::text("Now?"),
+    ];
+    let (b, a) = looked(MORE, main);
+    b.router.config.write().unwrap().max_fix_rounds = 0;
+    (b, a)
+}
+
+#[test]
+fn a_repair_is_taken_back_whole_or_not_at_all() {
+    if !touchdown_core::sandbox::available() {
+        return;
+    }
+    let change = json!({"path": "calc.py", "old": "a * b", "new": "a + b"});
+    let (b, mut a) = repaired(vec![
+        ("edit_file".into(), change),
+        ("shell".into(), json!({"command": "sed -i.bak s/4/5/ test_calc.py; echo broken > other.py"})),
+    ]);
+    assert_eq!(a.turn("fix add").unwrap(), Outcome::Failing);
+    assert!(b.read("calc.py").contains("a + b") && b.project.join("other.py").exists());
+    assert!(!said(&b, "was taken back"));
+    // Something else wrote into a file of the repair: that would be lost.
+    let change = json!({"path": "calc.py", "old": "a * b", "new": "a * b + 1"});
+    let (b, mut a) = repaired(vec![
+        ("edit_file".into(), change),
+        ("shell".into(), json!({"command": "echo '# by hand' >> calc.py"})),
+    ]);
+    assert_eq!(a.turn("fix add").unwrap(), Outcome::Failing);
+    assert!(b.read("calc.py").contains("# by hand"));
+}
+
+#[test]
+fn a_new_wish_during_a_repair_is_not_taken_back() {
+    if !touchdown_core::sandbox::available() {
+        return;
+    }
+    let inbox: std::sync::Arc<std::sync::Mutex<Option<touchdown_core::ui::Inbox>>> = Default::default();
+    let (typed, mut n, mut wrote) = (inbox.clone(), 0, false);
+    let b = Bed::new(&calc(), move |v| {
+        if v["messages"].to_string().contains("Somebody made this change for it") {
+            return match std::mem::replace(&mut wrote, true) {
+                true => Reply::text("Why test_negative: \"fix add\"\nRun: `python3 -m unittest -v test_new`"),
+                false => Reply::call("write_file", json!({"path": "test_new.py", "content": MORE})),
+            };
+        }
+        n += 1;
+        match n {
+            1 => edit("calc.py", "a - b", "a * b"),
+            3 => {
+                let to = typed.lock().unwrap().clone().unwrap();
+                to.lock().unwrap().push_back("also write mul.py".into());
+                edit("calc.py", "a * b", "a + b")
+            }
+            4 => Reply::call("write_file", json!({"path": "mul.py", "content": "x = 1\n"})),
+            5 => edit("calc.py", "a + b", "a + b + 1"),
+            _ => Reply::text("done"),
+        }
+    });
+    git(&b.project, &["add", "."]);
+    git(&b.project, &["commit", "-qm", "start"]);
+    b.router.config.write().unwrap().second_look = true;
+    b.router.config.write().unwrap().max_fix_rounds = 0;
+    let mut a = b.agent();
+    *inbox.lock().unwrap() = Some(a.inbox.clone());
+    assert_eq!(a.turn("fix add").unwrap(), Outcome::Failing);
+    assert!(b.project.join("mul.py").exists());
+}
+
+#[test]
+fn the_second_look_never_writes_through_a_link() {
+    if !touchdown_core::sandbox::available() {
+        return;
+    }
+    let swap = "rm a.cfg && ln -s \"$PWD/shared.cfg\" a.cfg";
+    let main = vec![edit("calc.py", "a - b", "a + b"), shell(swap), Reply::text("Fixed.")];
+    let (b, mut a) = looked(MORE, main);
+    fs::write(b.project.join("a.cfg"), "OLD\n").unwrap();
+    fs::write(b.project.join("shared.cfg"), "PRECIOUS\n").unwrap();
+    assert_eq!(a.turn("fix add").unwrap(), Outcome::Passed);
+    assert!(b.project.join("a.cfg").is_symlink());
+    assert!(said(&b, "failed on the code as it was"), "both runs really happened");
+    assert_eq!(b.read("shared.cfg"), "PRECIOUS\n");
+}
+
+#[test]
+fn the_closest_tests_never_have_the_last_word() {
+    // Alone the closest test fails, as with one that the project leaves out on purpose.
+    let tool = r#"import sys
+near = any(a.endswith("test_a.py") or "::" in a for a in sys.argv)
+open("runs.log", "a").write(("near" if near else "all") + "\n")
+if near:
+    print("FAILED test_a.py::test_a - broken\n1 failed in 0.01s"); sys.exit(1)
+print("3 passed in 0.01s")
+"#;
+    let files = [
+        ("pytest.py", tool),
+        ("a.py", "def price_of(): return 1\n"),
+        ("test_a.py", "from a import price_of\n"),
+    ];
+    let script = vec![
+        edit("a.py", "return 1", "return 2"),
+        Reply::text("Done."),
+        edit("a.py", "return 2", "return 3"),
+        Reply::text("Not my failure."),
+    ];
+    let b = Bed::script(&files, script);
+    let check = |o: &mut touchdown_core::Options| o.check = Some("python3 -m pytest -q".into());
+    let last = touchdown_core::results::Checked { ok: true, seconds: 60.0, ..Default::default() };
+    last.save(b.agent_with(check).tools.brain.lock().unwrap().dir()).unwrap();
+    assert_eq!(b.agent_with(check).turn("change it").unwrap(), Outcome::Passed);
+    let log = b.read("runs.log");
+    assert_eq!(log.split_whitespace().collect::<Vec<_>>(), ["near", "near", "near", "all"]);
+}
+
+#[test]
+fn more_money_ends_the_hurry() {
+    let mut n = 0;
+    let b = Bed::new(&[("a.txt", "x")], move |_| {
+        n += 1;
+        if n > 9 { Reply::text("done") } else { Reply::call("list_files", json!({})) }
+    });
+    b.ui.answers.lock().unwrap().extend([Answer::Yes, Answer::Yes]);
+    b.router.config.write().unwrap().spend_limit_usd = 0.0065;
+    b.agent().turn("go").unwrap();
+    let all = b.chats().last().unwrap()["messages"].to_string();
+    let (near, more) =
+        (all.find("limit is nearly reached").unwrap(), all.find("allowed more spending").unwrap());
+    assert!(near < more);
+}
+
+#[test]
+fn the_question_about_the_same_job_comes_again_in_the_next_request() {
+    let two = |x: &str| {
+        let agents = json!([{"name": "a", "task": format!("rewrite {x}.py")}, {"name": "b", "task": format!("clean up {x}.py")}]);
+        Reply::call("start_agents", json!({"agents": agents}))
+    };
+    let mut n = 0;
+    let b = Bed::new(&calc(), move |v| {
+        if v["messages"].to_string().contains("Pairs to compare") {
+            return Reply::text("{\"same\": [1, 2], \"reason\": \"same file\"}");
+        }
+        n += 1;
+        match n {
+            1 => two("calc"),
+            3 => two("other"),
+            _ => Reply::text("ok"),
+        }
+    });
+    git(&b.project, &["add", "."]);
+    git(&b.project, &["commit", "-qm", "start"]);
+    let mut a = b.agent();
+    a.turn("one").unwrap();
+    a.turn("two").unwrap();
+    let asked = b.chats().iter().filter(|c| c["messages"].to_string().contains("Pairs to compare")).count();
+    assert_eq!(asked, 2);
 }

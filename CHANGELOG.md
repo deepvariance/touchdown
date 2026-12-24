@@ -32,24 +32,26 @@ Faster and cheaper.
 - A failed edit shows the model the closest text with its line numbers, so it need not read the file again
 - A file that did not change is not sent twice
 - `cargo test` counts as the check when the check is `cargo test -q`, so it does not run again
-- When the check is slow, the closest tests run first. The whole check always has the last word
+- When the check is slow, the closest tests run first. The whole check always has the last word, also when the closest tests fail
 - `/effort` sets how long the model thinks. By default it thinks harder once the check has failed
 - A model that stops in the middle of its thoughts is told to go on. Before, Touchdown could take the broken-off thoughts for the final answer
 - At 90% of the spending limit the model is told to finish up, so that work is not cut off in the middle
 - Two agents that would do the same work are noticed before they start
 - When the agent goes in circles, Touchdown notices, tells the model to step back, and lets it think longer
 - Better use of the cache at Anthropic, OpenAI and OpenRouter. `touchdown stats` says when a cache was lost, and why
-- DeepSeek's own API refused requests after the model had been thinking. Fixed
+- DeepSeek's own API refused requests after its model had been thinking. Fixed
+- When a provider breaks off in the middle of an answer because it is overloaded, Touchdown tries again
 
 More to trust.
 
-- Projects without tests are at least built. Touchdown then says that it builds, not that it works
+- Projects without tests are at least built, where Touchdown knows how: Rust, Go, TypeScript, Java, Kotlin, .NET, CMake, and any project with a `build` script or target. Touchdown then says that it builds, not that it works
+- When the model's indentation was off, an edit could put a line at the wrong level without a word. Now every line moves by the same step, or the edit is refused. An edit that fits two overlapping places is refused too
 - When the test program is not installed, Touchdown says that the work is not tested. It no longer counts as a failure
 - You are told when the agent changes tests that existed before
 - Optional: a second look, where a fresh conversation writes tests for your request (`second_look = true`). Each test must rest on your words or on what worked before, or it is ignored
 - Optional: the model sees new problems right after an edit (`edit_check = "auto"`)
 - Finding functions and classes misses far fewer, in more languages, and knows about an edit at once. Notes carry a date
-- The check is found by itself for .NET, Ruby, PHP, Deno and CMake too
+- The check is found by itself for .NET, Ruby, PHP and Deno too, and for CMake once there is a configured `build` folder
 - Skills with `disable-model-invocation: true` run only when you call them
 - A program that a command left running in the background is stopped
 - Agents that work side by side could start from an old version of a file that was edited in the same second as the last git command. Fixed

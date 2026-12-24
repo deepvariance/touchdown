@@ -111,7 +111,7 @@ With `--json`, every line has a `type`: `start`, `text`, `tool`, `agent`, `notic
 
 ## The check
 
-After the agent edits code, Touchdown runs your project's check command and sends any failure back to the model. It finds the command by itself for Rust, Go, Node, Python, Swift, Elixir, Java, .NET, Ruby, PHP, Deno, CMake and `make test`. If there are no tests, it runs the build or type check and says only that it builds. To set it:
+After the agent edits code, Touchdown runs your project's check command and sends any failure back to the model. It finds the command by itself for Rust, Go, Node, Python, Swift, Elixir, Java, .NET, Ruby, PHP, Deno, CMake with a configured `build` folder, and `make test`. If there are no tests, it runs the build or type check where it knows one, and says only that it builds. For Ruby, PHP and others without tests, nothing is checked until you set a command:
 
 ```sh
 touchdown check "npm test && npm run lint"
@@ -121,7 +121,7 @@ For one run: `--check "pytest tests/api"`, or `--check ""` for none. The check r
 
 It runs when the agent thinks it is done, not after every edit. While it works, the agent runs only the tests it needs. If the agent changes tests that existed before, you are told which.
 
-**The closest tests first.** When the whole check took longer than 20 seconds last time, Touchdown first runs the tests closest to the changes, with pytest, `go test` and in Cargo workspaces. If they fail, the model hears of it sooner. If they pass, everything still runs.
+**The closest tests first.** When the whole check took longer than 20 seconds last time, Touchdown first runs the tests closest to the changes, with pytest, `go test` and in Cargo workspaces. If they fail, the model hears of it sooner. If they pass, or fail again in the same way, everything still runs, so the whole check always decides.
 
 **Problems right after an edit.** Off by default. With `edit_check = "auto"` in `config.toml`, a quick command such as `cargo check` runs after edits, and the model sees new problems at once. You can also write your own command there.
 
@@ -129,7 +129,7 @@ It runs when the agent thinks it is done, not after every edit. While it works, 
 
 Off by default, because it costs more and we are still measuring whether it helps. With `second_look = true` in `config.toml`, a fresh conversation gets your request and the change after the check has passed. It does not see what the first model thought. It writes two to five small tests in a copy of your project and runs them on the new code and on the old.
 
-Every test has to name its reason: words from your request, or that the behaviour worked before. Touchdown checks that the reason is true, and ignores a failing test without one. Only a test that fails for a true reason can send the work back, at most twice. If a repair breaks your own check, it is taken back. The new tests never end up in your project. This needs git and a sandbox.
+Every test has to name its reason: words from your request, or that the behaviour worked before. Touchdown checks that the reason is true, and ignores a failing test without one. Only a test that fails for a true reason can send the work back, at most twice. If a repair breaks your own check, it is taken back, unless you, a command or another agent changed files in the meantime. Then everything stays, and the work counts as failing. The new tests never end up in your project. This needs git and a sandbox.
 
 **Slow tests.** The check may take 15 minutes. Change that with `check_minutes` in `config.toml`, or set a smaller check. A check that runs out of time counts as not tested. It does not count as failed.
 

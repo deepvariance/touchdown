@@ -56,6 +56,8 @@ pub struct Error {
     /// The server's own name for the problem, and the request field at fault.
     pub code: String,
     pub field: String,
+    /// The HTTP status. 0 when the problem came up later, in the middle of the answer.
+    pub status: u16,
 }
 
 impl std::fmt::Display for Error {
@@ -67,16 +69,38 @@ impl std::error::Error for Error {}
 
 impl Error {
     pub fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
-        Error { kind, message: message.into(), retry_after: None, code: String::new(), field: String::new() }
+        Error {
+            kind,
+            message: message.into(),
+            retry_after: None,
+            code: String::new(),
+            field: String::new(),
+            status: 0,
+        }
     }
 
     pub fn can_retry(&self) -> bool {
         matches!(self.kind, ErrorKind::Network | ErrorKind::Busy)
     }
 
+    /// Builds an error from a message inside an answer that began well. Some servers put the status they
+    /// would have sent into the code.
+    pub fn in_stream(body: &str) -> Self {
+        let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+        let e = v.get("error").unwrap_or(&v);
+        let number = |x: &Value| x.as_u64().or_else(|| x.as_str()?.parse().ok());
+        let status = [&e["code"], &e["status"]].into_iter().find_map(number);
+        let status = status.filter(|s| (400..600).contains(s)).unwrap_or(200);
+        Error { status: 0, ..Self::from_response(status as u16, body) }
+    }
+
     /// Builds an error from an HTTP status and an error body.
     pub fn from_response(status: u16, body: &str) -> Self {
-        let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+        let mut v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+        // Google wraps it in a list.
+        if let Some(first) = v.as_array_mut().and_then(|a| a.pop()) {
+            v = first;
+        }
         let e = v.get("error").unwrap_or(&v);
         // OpenAI puts the reason a ChatGPT plan cannot be used in `code`.
         let plan = e["code"].as_str().filter(|c| c.starts_with("subscription_sharing_"));
@@ -90,14 +114,19 @@ impl Error {
         // The name of the problem can be in either field, and some servers only say it in words.
         let names = ["type", "code", "status"].map(|k| e[k].as_str().unwrap_or("").to_lowercase());
         let lower = message.to_lowercase();
+        // A limit for the answer alone does not get better with a shorter conversation.
+        let answer = lower.contains("max_") && lower.contains("too large") && !lower.contains("input");
         let too_long = status != 429
-            && (names.iter().any(|n| n.contains("context_length") || n.contains("exceed_context"))
+            && !answer
+            && (status == 413
+                || names.iter().any(|n| n.contains("context_length") || n.contains("exceed_context"))
                 || names[0] == "request_too_large"
                 || [
                     "context length",
                     "context_length",
                     "context window",
                     "context size",
+                    "context limit",
                     "maximum context",
                     "maximum prompt length",
                     "prompt is too long",
@@ -124,8 +153,19 @@ impl Error {
             (408 | 409 | 429 | 500..=599, _) => ErrorKind::Busy,
             (
                 _,
-                "model_unavailable" | "model_starting" | "model_busy" | "rate_limited" | "upstream_error"
-                | "overloaded_error" | "api_error" | "rate_limit_error",
+                "model_unavailable"
+                | "model_starting"
+                | "model_busy"
+                | "rate_limited"
+                | "upstream_error"
+                | "overloaded_error"
+                | "api_error"
+                | "rate_limit_error"
+                | "rate_limit_exceeded"
+                | "server_error"
+                | "internal_server_error"
+                | "server_is_overloaded"
+                | "slow_down",
             ) => ErrorKind::Busy,
             _ => ErrorKind::Invalid,
         };
@@ -135,6 +175,7 @@ impl Error {
             retry_after: e["retry_after_s"].as_u64(),
             code: ty.into(),
             field: e["field"].as_str().unwrap_or("").into(),
+            status,
         }
     }
 

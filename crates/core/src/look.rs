@@ -3,6 +3,7 @@
 //! back. An opinion never does.
 
 use crate::agent::{Agent, Lead, Options};
+use crate::checkpoint::Checkpoints;
 use crate::parallel::Place;
 use crate::results::Check;
 use crate::text::{middle_cut, one_line, some};
@@ -34,8 +35,12 @@ enum Reason {
     Worked,
 }
 
-/// A file as it was before the work: `None` if it did not exist.
-pub(crate) type Old = (String, Option<Vec<u8>>);
+/// The project before the work and now, as ids of the undo store.
+pub(crate) struct Span<'a> {
+    pub undo: &'a Checkpoints,
+    pub before: &'a str,
+    pub now: &'a str,
+}
 
 pub(crate) enum Seen {
     /// Every new test passes. The words say how much that means.
@@ -119,38 +124,42 @@ impl Looker<'_> {
         })
     }
 
-    fn run(&self, look: &Look, place: &mut Place, name: &str, now: &str, old: &[Old]) -> Result<Check> {
+    /// Runs the tests in a new copy of the work, or with `old`, of the project before it.
+    fn run(
+        &self,
+        look: &Look,
+        place: &mut Place,
+        name: &str,
+        now: &str,
+        old: Option<&Span>,
+    ) -> Result<Check> {
         let dir = place.add(name, now)?;
-        let put = |f: &str, b: &[u8]| {
-            let full = dir.join(f);
-            let made = full.parent().map_or(Ok(()), fs::create_dir_all);
-            made.and_then(|_| fs::write(&full, b)).map_err(|e| format!("{f}: {e}"))
-        };
-        for (f, was) in old {
-            match was {
-                Some(b) => put(f, b)?,
-                None => drop(fs::remove_file(dir.join(f))),
-            }
+        if let Some(s) = old {
+            s.undo.turn_back(&dir, s.before, s.now)?;
         }
         for (f, b) in &look.files {
-            if dir.join(f).exists() {
+            let full = dir.join(f);
+            // Never through a link: it can lead out of the copy.
+            let link = |p: &Path| p.starts_with(&dir) && p != dir && p.is_symlink();
+            if full.exists() || full.ancestors().any(link) {
                 return Err(format!("{f} is in the project already"));
             }
-            put(f, b)?;
+            let made = full.parent().map_or(Ok(()), fs::create_dir_all);
+            made.and_then(|_| fs::write(&full, b)).map_err(|e| format!("{f}: {e}"))?;
         }
         let a = self.agent(&dir, &look.command)?;
         a.tools.run_check().ok_or("the tests could not run".into())
     }
 
     /// Runs the tests on the work, and on the code before it.
-    pub fn judge(&self, look: &Look, place: &mut Place, now: &str, old: &[Old]) -> Result<Seen> {
-        let new = self.run(look, place, "with", now, &[])?;
+    pub fn judge(&self, look: &Look, place: &mut Place, now: &str, old: &Span) -> Result<Seen> {
+        let new = self.run(look, place, "with", now, None)?;
         self.cancel.check().map_err(|e| e.message)?;
         // A test that does not even start, or whose name we cannot read, says nothing about the work.
         if new.unknown() || !new.ok && new.failed.is_empty() {
             return Ok(Seen::Nothing("the new tests did not run properly".into()));
         }
-        let before = self.run(look, place, "without", now, old)?;
+        let before = self.run(look, place, "without", now, Some(old))?;
         if new.ok {
             return Ok(Seen::Good(match before.ok {
                 false => "new tests pass, and failed on the code as it was".into(),
@@ -194,10 +203,15 @@ impl Looker<'_> {
                 some(&broke)
             ),
         };
+        let check = match &self.tools.check {
+            Some(_) if self.tools.builds => "The project builds, but somebody",
+            Some(_) => "The project's check passes, but somebody",
+            None => "Somebody",
+        };
         Ok(Seen::Bad(
             failed.clone(),
             format!(
-                "(Second look, not written by the user.) The project's check passes, but somebody who knows only the request and the change wrote tests for it, and these fail: {}.\n\nWhat they rest on:\n{why}{note}\n{files}\nTheir output:\n{}\n\nIf a test shows a real mistake, fix the code. If a test asks for something the user did not ask for, change nothing and say why in one line. The test files are not in the project; do not add them.",
+                "(Second look, not written by the user.) {check} who knows only the request and the change wrote tests for it, and these fail: {}.\n\nWhat they rest on:\n{why}{note}\n{files}\nTheir output:\n{}\n\nIf a test shows a real mistake, fix the code. If a test asks for something the user did not ask for, change nothing and say why in one line. The test files are not in the project; do not add them.",
                 some(&failed),
                 middle_cut(&new.text, 6_000)
             ),
@@ -206,12 +220,17 @@ impl Looker<'_> {
 }
 
 impl Look {
-    /// What a failed test rests on. Test tools add the file or the class to its name.
+    /// What a failed test rests on. Test tools put the file, the module or the class before its name,
+    /// and the case after it: `test_a.py::T::test_x[1]`, `TestX/empty`. Those are not the test.
     fn reason(&self, failed: &str) -> Option<&Reason> {
         let words = |s: &str| -> Vec<String> {
-            s.split(|c: char| !c.is_alphanumeric() && c != '_').map(String::from).collect()
+            let parts = s.split(|c: char| !c.is_alphanumeric() && c != '_');
+            parts.filter(|w| !w.is_empty()).map(String::from).collect()
         };
-        let of = |name: &str| words(failed).windows(words(name).len()).any(|w| w == words(name));
+        let case = failed.split('[').next().unwrap_or(failed);
+        let go = if failed.starts_with("Test") { failed.split('/').next().unwrap_or(failed) } else { failed };
+        let own = [words(failed), words(case), words(go)];
+        let of = |name: &str| own.iter().any(|o| o.ends_with(&words(name)));
         self.reasons.iter().find(|(name, _)| of(name)).map(|(_, r)| r)
     }
 }
@@ -274,5 +293,9 @@ mod tests {
         );
         assert_eq!(look.reason("test_old (t.T.test_old)"), Some(&Reason::Worked));
         assert!(look.reason("test_empty_more").is_none() && look.reason("test_nan").is_none());
+        // The name of the file or the class is not the name of the test.
+        assert!(look.reason("test_empty.py::test_other").is_none());
+        assert!(look.reason("test_old/a_test.py::T::test_other").is_none());
+        assert!(look.reason("a.py::test_empty[x-1]").is_some() && look.reason("TestA/test_old").is_some());
     }
 }

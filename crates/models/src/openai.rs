@@ -99,7 +99,7 @@ impl Parser for Stream {
         }
         let Ok(v) = serde_json::from_str::<Value>(data) else { return Ok(()) };
         if v.get("error").is_some_and(|e| !e.is_null()) {
-            return Err(Error::from_response(200, data));
+            return Err(Error::in_stream(data));
         }
         if let Some(u) = v.get("usage").filter(|u| u.is_object()) {
             let cached = u["prompt_tokens_details"]["cached_tokens"]

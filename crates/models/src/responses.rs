@@ -111,11 +111,11 @@ impl Parser for Stream {
                 self.done = true;
             }
             "response.failed" => {
-                return Err(Error::from_response(400, &json!({"error": v["response"]["error"]}).to_string()));
+                return Err(Error::in_stream(&json!({"error": v["response"]["error"]}).to_string()));
             }
             "error" => {
                 let e = if v["error"].is_object() { v["error"].clone() } else { v.clone() };
-                return Err(Error::from_response(400, &json!({"error": e}).to_string()));
+                return Err(Error::in_stream(&json!({"error": e}).to_string()));
             }
             _ => {}
         }

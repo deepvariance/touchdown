@@ -131,6 +131,18 @@ fn knows_a_conversation_that_is_too_long() {
             400,
             r#"{"error":{"message":"This model's maximum prompt length is 131072 but the request contains 140000 tokens."}}"#,
         ),
+        (
+            400,
+            r#"[{"error":{"code":400,"message":"The input token count exceeds the maximum number of tokens allowed."}}]"#,
+        ),
+        (
+            400,
+            r#"{"error":{"message":"input length and `max_tokens` exceed context limit: 190000 + 16000 > 200000"}}"#,
+        ),
+        (
+            413,
+            r#"{"error":{"message":"Request too large for model: tokens per minute","code":"rate_limit_exceeded"}}"#,
+        ),
     ] {
         assert_eq!(Error::from_response(status, body).kind, ErrorKind::TooLong, "{body}");
     }
@@ -140,9 +152,57 @@ fn knows_a_conversation_that_is_too_long() {
             r#"{"error":{"message":"Request too large for model: tokens per minute. Reduce the length of the messages.","code":"rate_limit_exceeded"}}"#,
         ),
         (400, r#"{"error":{"message":"max_tokens is too large","code":"invalid_value"}}"#),
+        (
+            400,
+            r#"{"error":{"message":"max_tokens is too large: 16000. See the context length of the model.","code":"invalid_value"}}"#,
+        ),
     ] {
         assert_ne!(Error::from_response(status, body).kind, ErrorKind::TooLong, "{body}");
     }
+}
+
+#[test]
+fn trouble_in_the_middle_of_an_answer_is_tried_again() {
+    let part = r#"{"choices":[{"index":0,"delta":{"content":"half"}}]}"#;
+    for e in [
+        r#"{"error":{"code":502,"message":"Provider returned error"}}"#,
+        r#"{"error":{"code":"429","message":"slow"}}"#,
+        r#"{"error":{"type":"server_error","message":"sorry"}}"#,
+        r#"{"error":{"code":"rate_limit_exceeded","message":"wait"}}"#,
+        r#"{"error":{"code":"server_is_overloaded","message":"wait"}}"#,
+    ] {
+        assert_eq!(Error::in_stream(e).kind, ErrorKind::Busy, "{e}");
+    }
+    let broken = move |e: &str| Answer::Raw(200, format!("data: {part}\n\ndata: {e}\n\n"));
+    let f = Fake::new(vec![broken(r#"{"error":{"code":502,"message":"x"}}"#), Answer::text("ok")]);
+    let (r, seen) = ask(&f.provider(), &history());
+    assert_eq!(r.unwrap().text(), "ok");
+    assert!(seen.iter().any(|d| matches!(d, Delta::Retry { .. })));
+    // The effort was fine if the model had begun, so it is not to blame.
+    let f = Fake::with(move |_| broken(r#"{"error":{"code":400,"message":"x"}}"#));
+    let m = [Message::user("hi")];
+    let effort = Some(Effort::High);
+    let req = Request { model: "begun", messages: &m, max_tokens: 10, effort, ..Default::default() };
+    assert!(f.provider().complete(&req, &Cancel::default(), &mut |_| {}).is_err());
+    assert_eq!(f.chats().len(), 1);
+}
+
+#[test]
+fn anthropic_special_ends() {
+    let full = "data: {\"type\":\"message_start\",\"message\":{}}\n\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"half\"}}\n\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"model_context_window_exceeded\"}}\n\ndata: {\"type\":\"message_stop\"}\n\n";
+    let f = Fake::new(vec![Answer::Raw(200, full.into()), Answer::text("ok")]);
+    let p = Provider { id: "anthropic".into(), wire: Wire::Anthropic, ..f.provider() };
+    assert_eq!(ask(&p, &history()).0.unwrap_err().kind, ErrorKind::TooLong);
+    // An answer that broke off while thinking must not be sent back ending in a thought.
+    let thought = Message::Assistant {
+        text: String::new(),
+        reasoning: String::new(),
+        thinking: vec![json!({"type": "thinking", "thinking": "hm", "signature": "s"})],
+        calls: vec![],
+    };
+    ask(&p, &[Message::user("fix"), thought, Message::user("go on")]).0.unwrap();
+    let sent = &f.chats()[1]["messages"][1]["content"];
+    assert_eq!((sent[0]["type"].as_str(), sent[1]["type"].as_str()), (Some("thinking"), Some("text")));
 }
 
 #[test]

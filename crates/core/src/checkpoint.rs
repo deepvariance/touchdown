@@ -42,6 +42,11 @@ impl Checkpoints {
     }
 
     fn git(&self, args: &[&str]) -> Result<Vec<u8>> {
+        self.git_on(None, args)
+    }
+
+    /// With its own `index`, git leaves the one for undo alone.
+    fn git_on(&self, index: Option<&Path>, args: &[&str]) -> Result<Vec<u8>> {
         let mut cmd = Command::new("git");
         cmd.args(["-c", "core.autocrlf=false", "-c", "core.quotepath=false", "-c", "gc.auto=0"])
             .args(args)
@@ -51,6 +56,9 @@ impl Checkpoints {
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env_remove("GIT_INDEX_FILE");
+        if let Some(i) = index {
+            cmd.env("GIT_INDEX_FILE", i);
+        }
         let o = cmd.output().map_err(|e| format!("git: {e}"))?;
         if o.status.success() {
             Ok(o.stdout)
@@ -100,17 +108,31 @@ impl Checkpoints {
         Ok(self.changed(before, &after)?.into_iter().map(|c| c.1).collect())
     }
 
-    /// What the files that changed since `before` contained then. `None` for files that are new.
-    pub(crate) fn old_files(&self, before: &str, now: &str) -> Result<Vec<crate::look::Old>> {
-        let list = self.changed(before, now)?.into_iter();
-        list.map(|(kind, path)| {
-            let old = match kind {
-                'A' => None,
-                _ => Some(self.git(&["cat-file", "blob", &format!("{before}:{path}")])?),
-            };
-            Ok((path, old))
-        })
-        .collect()
+    /// Turns `dir`, a copy of the project as it is `now`, into the project as it was `before`. Git does
+    /// the writing, because it replaces a link instead of writing through it to a file somewhere else.
+    pub(crate) fn turn_back(&self, dir: &Path, before: &str, now: &str) -> Result<()> {
+        let (new, old): (Vec<_>, Vec<_>) =
+            self.changed(before, now)?.into_iter().partition(|(kind, _)| *kind == 'A');
+        for (_, path) in new {
+            let _ = fs::remove_file(dir.join(path));
+        }
+        let index = self.store.join(format!("look-{}.index", std::process::id()));
+        let result = self.git_on(Some(&index), &["read-tree", before]).and_then(|_| {
+            let prefix = format!("--prefix={}/", dir.display());
+            for some in old.chunks(200) {
+                let mut args = vec!["checkout-index", "-f", "-q", &prefix, "--"];
+                args.extend(some.iter().map(|c| c.1.as_str()));
+                self.git_on(Some(&index), &args)?;
+            }
+            Ok(())
+        });
+        let _ = fs::remove_file(&index);
+        result
+    }
+
+    /// The content of a file at `then`, if it was there.
+    pub(crate) fn content(&self, then: &str, path: &str) -> Option<Vec<u8>> {
+        self.git(&["cat-file", "blob", &format!("{then}:{path}")]).ok()
     }
 
     /// Files that lost or altered lines since `before`, or are gone. Pure additions do not count.
@@ -131,11 +153,16 @@ impl Checkpoints {
         Ok(String::from_utf8_lossy(&out).into_owned())
     }
 
-    /// Puts these files back to how they were at `then`. Returns the ones that were different.
-    pub(crate) fn put_back(&self, then: &str, only: &BTreeSet<String>) -> Result<Vec<String>> {
+    /// Puts the project back to how it was at `then`, if every difference is `ours`. Otherwise nothing
+    /// is touched: half of it would be neither the one state nor the other. Returns the files.
+    pub(crate) fn put_back(&self, then: &str, ours: impl Fn(&str) -> bool) -> Result<Vec<String>> {
         let now = self.save()?;
         let mut done = vec![];
-        for (kind, path) in self.changed(then, &now)?.into_iter().filter(|c| only.contains(&c.1)) {
+        let list = self.changed(then, &now)?;
+        if !list.iter().all(|c| ours(&c.1)) {
+            return Ok(done);
+        }
+        for (kind, path) in list {
             match kind {
                 'A' => fs::remove_file(self.root.join(&path)).map_err(|e| format!("{path}: {e}"))?,
                 _ => drop(self.git(&["checkout", then, "--", &path])?),

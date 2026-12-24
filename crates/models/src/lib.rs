@@ -93,8 +93,15 @@ impl Provider {
         let name = format!("{} {} {}", self.id, self.base_url, req.model);
         let known = req.effort.is_some() && WITHOUT.lock().unwrap().contains(&name);
         let plain = Request { effort: None, ..*req };
-        match self.patiently(if known { &plain } else { req }, cancel, on) {
-            Err(e) if e.kind == ErrorKind::Invalid && req.effort.is_some() && !known => {
+        let mut began = false;
+        let first = self.patiently(if known { &plain } else { req }, cancel, &mut |d| {
+            began |= !matches!(d, Delta::Retry { .. });
+            on(d)
+        });
+        // Once the answer has begun, the effort was accepted.
+        let refused = |e: &Error| e.kind == ErrorKind::Invalid && matches!(e.status, 0 | 400 | 422);
+        match first {
+            Err(e) if refused(&e) && !began && req.effort.is_some() && !known => {
                 let reply = self.patiently(&plain, cancel, on)?;
                 WITHOUT.lock().unwrap().push(name);
                 Ok(reply)
@@ -104,10 +111,20 @@ impl Provider {
     }
 
     fn patiently(&self, req: &Request, cancel: &Cancel, on: &mut dyn FnMut(Delta)) -> Result<Reply, Error> {
-        let (mut attempt, mut waited) = (0, 0);
+        let mut attempt = 0;
+        // Since when nothing works.
+        let mut down: Option<Instant> = None;
         let patience = if req.patience == 0 { 30 } else { req.patience };
         loop {
-            let err = match self.once(req, cancel, on) {
+            let mut came = false;
+            let result = self.once(req, cancel, &mut |d| {
+                came = true;
+                on(d)
+            });
+            if came {
+                down = None;
+            }
+            let err = match result {
                 Ok(reply) => return Ok(reply),
                 Err(e) => e,
             };
@@ -118,8 +135,8 @@ impl Provider {
                 let spread = RandomState::new().build_hasher().finish() % 4;
                 (1 << attempt.min(5)) + if attempt > 3 { spread } else { 0 }
             });
-            waited += wait;
-            if !err.can_retry() || attempt >= 15 || waited > patience {
+            let since = down.get_or_insert_with(Instant::now).elapsed().as_secs();
+            if !err.can_retry() || attempt >= 15 || since + wait > patience {
                 return Err(err);
             }
             on(Delta::Retry { reason: err.message.clone(), wait_s: wait });
