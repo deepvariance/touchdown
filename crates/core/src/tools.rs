@@ -1268,6 +1268,10 @@ impl Tools {
         if how.boxed && !how.git {
             cmd.env("GIT_OPTIONAL_LOCKS", "0");
         }
+        if how.boxed && std::env::var_os("SPAWN_WRAP_SHIM_ROOT").is_none() {
+            // The coverage tool nyc wants to write in the home folder, which is closed.
+            cmd.env("SPAWN_WRAP_SHIM_ROOT", "/tmp");
+        }
         shell::run(cmd, None, Duration::from_secs(secs), &self.cancel, &mut |l| {
             self.ui.event(Event::ToolProgress {
                 id,

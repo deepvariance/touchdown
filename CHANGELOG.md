@@ -46,6 +46,8 @@ More to trust.
 - The check is found by itself for .NET, Ruby, PHP, Deno and CMake too
 - Skills with `disable-model-invocation: true` run only when you call them
 - A program that a command left running in the background is always stopped
+- Agents that work side by side could start from an old version of a file that was edited in the same second as the last git command. Fixed
+- Projects that measure coverage with `nyc` (version 14 or newer) can run their tests in the sandbox
 - [Five promises](docs/promises.md), each with a test, and a [guide for Windows with WSL](docs/windows.md)
 
 ## 0.3.1 - 2026-12-23
