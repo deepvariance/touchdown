@@ -5,9 +5,9 @@ Touchdown has the full loop, `.brain`, all providers, media, going back, web pag
 ## Next
 
 - Test on Linux and Intel Macs by hand; so far only automatic tests run there
-- A benchmark with hundreds of varied, harder tasks from real projects
+- Run the other agents on the [60 tasks from real projects](../bench/hard/README.md) too, and add more tasks
 - Try every provider, the ChatGPT sign-in and the search services with real accounts. So far TensorFactory is tested live; the rest is tested against copies of their formats
-- Measure the second look, `effort` and `edit_check`, and keep only what helps
+- Measure the second look, `effort` and `edit_check` on those tasks, and keep only what helps
 - Try a browser sign-in with real tool servers
 - Try `touchdown acp` by hand in Zed and other editors
 

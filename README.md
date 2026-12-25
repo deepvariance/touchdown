@@ -53,13 +53,13 @@ The program is about 7 MB and is ready to type in a few milliseconds. On seven s
 
 | | Time per task | Cost per task |
 |---|---|---|
-| **Touchdown** | **13.6 s** | **$0.0024** |
-| OpenCode | 16.4 s | $0.0087 |
-| Goose | 18.0 s | $0.0059 |
-| Cline | 19.1 s | $0.0057 |
-| Claude Code | 20.9 s | $0.0138 |
+| **Touchdown** | **12.0 s** | **$0.0007** |
+| OpenCode | 14.6 s | $0.0012 |
+| Cline | 16.4 s | $0.0011 |
+| Claude Code | 18.8 s | $0.0020 |
+| Goose | 19.7 s | $0.0012 |
 
-These tasks are small and we wrote them ourselves. Claude Code is also made for Claude models, which were not used here. The [benchmark page](docs/benchmark.md) has every agent we tested, including one that is as fast as Touchdown, and shows how to run it yourself.
+These tasks are small and we wrote them ourselves. Claude Code is also made for Claude models, which were not used here. The [benchmark page](docs/benchmark.md) has every agent we tested, including one that is about as fast and a little cheaper. It also has our tests on real projects, and shows how to run it all yourself.
 
 ## Documentation
 
