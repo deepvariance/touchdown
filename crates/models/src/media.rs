@@ -65,7 +65,7 @@ fn data_url(bytes: &[u8]) -> Result<String, Error> {
 fn shape(s: &str) -> Option<f64> {
     let (w, h) = s.split_once([':', 'x'])?;
     let (w, h): (f64, f64) = (w.trim().parse().ok()?, h.trim().parse().ok()?);
-    (w > 0.0 && h > 0.0).then(|| w / h)
+    (w > 0.0 && h > 0.0).then_some(w / h)
 }
 
 /// Picks the exact size if the model has it, otherwise the closest shape (largest first).
