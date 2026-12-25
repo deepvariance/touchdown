@@ -4,6 +4,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## Unreleased
 
+## 0.4.0 - 2026-12-25
+
 Safety. Please update: some of these holes are in every earlier version.
 
 - A script could delete the project's git history from inside the sandbox. `.git` is now read-only, except for commands that run nothing but git. Its settings and hooks stay read-only even for those; Touchdown asks you when one has to change
