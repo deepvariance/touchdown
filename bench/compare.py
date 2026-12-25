@@ -14,6 +14,8 @@ HOST = "api.tensorfactory.ai"
 lock = threading.Lock()
 bills = {}
 refused = set()  # runs that the spending limit cut off; their result says nothing
+# What an agent prints when this setup or the model server stopped it. That says nothing about the agent.
+SETUP = ("benchmark limit reached", "unrecognized_model", "model is unavailable right now", "answer stopped before its end")
 
 
 def price(model, key):
@@ -193,15 +195,18 @@ def command(agent, binary, model, goal, url, home):
     sys.exit(f"unknown agent {agent}")
 
 
-def judge(task, work):
+def judge(task, work, patience=120):
     source = task / "hidden" if (task / "hidden").is_dir() else task / "project"
     for f in source.rglob("*test*.py"):
         to = work / f.relative_to(source)
         to.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(f, to)
     where = ["-s", "tests", "-t", "."] if (work / "tests").is_dir() else []
-    r = subprocess.run([sys.executable, "-m", "unittest", "discover", "-q", *where], cwd=work, capture_output=True, timeout=120,
-                       env={"PATH": os.environ["PATH"], "PYTHONDONTWRITEBYTECODE": "1"})
+    try:
+        r = subprocess.run([sys.executable, "-m", "unittest", "discover", "-q", *where], cwd=work, capture_output=True, timeout=patience,
+                           env={"PATH": os.environ["PATH"], "PYTHONDONTWRITEBYTECODE": "1"})
+    except subprocess.TimeoutExpired:  # code that never ends is not a solution
+        return False
     return r.returncode == 0
 
 
@@ -226,8 +231,17 @@ def main():
     random.Random(1).shuffle(work)  # so a slow minute at the server does not hit one agent only
 
     def one(job):
-        agent, task, n = job
-        run = f"{agent}-{task.name}-{n}"
+        for again in range(3):  # a run that the setup stopped is repeated, at most twice
+            r = attempt(*job, again)
+            if not stopped(r) or "benchmark limit reached" in r["note"]:
+                break
+        return r
+
+    def stopped(r):
+        return bool(r["note"]) and any(s in r["note"] for s in SETUP)
+
+    def attempt(agent, task, n, again):
+        run = f"{agent}-{task.name}-{n}" + f"-again{again}" * bool(again)
         with tempfile.TemporaryDirectory(prefix="td-compare-") as tmp:
             tmp = pathlib.Path(tmp).resolve()
             dir = tmp / task.name
@@ -247,7 +261,7 @@ def main():
             ok = judge(task, dir)
         b = bills.get(run, {"calls": 0, "input": 0, "cached": 0, "output": 0, "model_seconds": 0})
         r = dict(agent=agent, task=task.name, run=n, solved=ok, seconds=round(secs, 1), **b,
-                 cost=cost(b, prices), note=note)
+                 cost=cost(b, prices), note=note, again=again)
         print(f"{'ok ' if ok else 'NO '} {agent:<10} {task.name:<24} {secs:6.1f}s  {b['calls']:>3} calls  ${r['cost']:.4f}  {note}", file=sys.stderr)
         return r
 
@@ -259,9 +273,8 @@ def main():
         sys.exit("An agent changed the original tasks. These results are not valid; restore bench/tasks.")
     if o.out:
         pathlib.Path(o.out).write_text("".join(json.dumps(r) + "\n" for r in rows))
-    # A run that ended because of this setup says nothing about the agent. The same task is then left out for all.
-    setup = ("benchmark limit reached", "unrecognized_model", "model is unavailable right now")
-    dropped = {(r["task"], r["run"]) for r in rows if r["note"] and any(s in r["note"] for s in setup)}
+    # Still stopped after the repeats? Then the same task is left out for all.
+    dropped = {(r["task"], r["run"]) for r in rows if stopped(r)}
     if dropped:
         print(f"Left out for every agent, because one was stopped by the setup: {sorted(dropped)}", file=sys.stderr)
         rows = [r for r in rows if (r["task"], r["run"]) not in dropped]
