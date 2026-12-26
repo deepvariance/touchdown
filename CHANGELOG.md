@@ -4,6 +4,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## Unreleased
 
+## 0.4.2 - 2026-12-26
+
 - Signing in from an editor works. Editors start `touchdown acp login`, and that waited forever
 
 ## 0.4.1 - 2026-12-26
