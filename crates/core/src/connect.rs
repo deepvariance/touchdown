@@ -4,6 +4,7 @@
 use crate::config::{Config, Home, ProviderConfig};
 use crate::router::builtin;
 use crate::{Result, Router, account};
+use std::net::TcpStream;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 use touchdown_models::{Cancel, Catalog, Error, ErrorKind, Kind, Provider, Secret, Wire, chatgpt, web};
@@ -90,6 +91,15 @@ pub fn is_local(url: &str) -> bool {
     ["http://localhost", "http://127.0.0.1"]
         .iter()
         .any(|l| url.strip_prefix(l).is_some_and(|r| r.is_empty() || r.starts_with([':', '/'])))
+}
+
+/// Whether a model server of this kind is running on this computer right now.
+pub fn is_running(id: &str) -> bool {
+    let Some(c) = builtin(id).filter(|c| is_local(&c.base_url)) else { return false };
+    let port = c.base_url.split('/').nth(2).and_then(|h| h.rsplit(':').next()?.parse::<u16>().ok());
+    port.is_some_and(|p| {
+        TcpStream::connect_timeout(&([127, 0, 0, 1], p).into(), Duration::from_millis(100)).is_ok()
+    })
 }
 
 pub fn fields(router: &Router, id: &str) -> Vec<Field> {
@@ -289,12 +299,15 @@ pub struct Login {
 }
 
 pub fn login(router: &Router, l: &Login, cancel: &Cancel, show: impl FnOnce(&str)) -> Result<Connected> {
-    let (id, url, key) = (l.id.as_str(), l.url.as_deref(), l.key.as_ref());
+    let (id, url) = (l.id.as_str(), l.url.as_deref());
+    // A key from the environment is used, but it stays where it is.
+    let (found, save) = (key_from_env(id).map(|(_, k)| k), l.key.is_some());
+    let key = l.key.as_ref().or(found.as_ref());
     match id {
-        "tensorfactory" => tensorfactory(router, key.ok_or("A key is needed.")?, true),
+        "tensorfactory" => tensorfactory(router, key.ok_or("A key is needed.")?, save),
         "chatgpt" => chatgpt(router, cancel, show),
-        _ if is_search(id) => search(router, id, url, key, true),
-        _ => provider(router, id, settings(router, id, url)?, key, true),
+        _ if is_search(id) => search(router, id, url, key, save),
+        _ => provider(router, id, settings(router, id, url)?, key, save),
     }
 }
 

@@ -393,15 +393,9 @@ fn conversation(brain: &Brain, which: &str) -> Result<String, String> {
 
 const NO_PROVIDER: &str = "No model provider yet. Run `touchdown login`, or set TENSORFACTORY_API_KEY.";
 
-fn has_provider(router: &Router) -> bool {
-    let model = router.config.read().unwrap().model.clone();
-    let own = model.contains(':') && !model.split(':').next().unwrap().contains('/');
-    own || router.tensorfactory().key.is_some()
-}
-
 /// The first run: choose a provider and paste a key instead of failing.
 fn signed_in(router: &Router) -> Result<(), String> {
-    if has_provider(router) {
+    if router.has_model() {
         return Ok(());
     }
     if !std::io::stdin().is_terminal() {
@@ -423,7 +417,6 @@ fn app(router: Arc<Router>, o: Options, first: Option<String>) -> Res {
         return Err("The app needs a terminal. For scripts, use: touchdown run \"task\"".into());
     }
     config::project_root(&o.dir)?;
-    signed_in(&router)?;
     touchdown_tui::run(router, o, first)?;
     ok()
 }
@@ -467,7 +460,7 @@ fn work(router: Arc<Router>, mut o: Options, a: &Args, since: std::time::Instant
         std::io::stdin().read_to_string(&mut goal).map_err(|e| e.to_string())?;
     }
     let as_json = a.has("json");
-    if as_json && !has_provider(&router) {
+    if as_json && !router.has_model() {
         return Err(NO_PROVIDER.into());
     }
     signed_in(&router)?;

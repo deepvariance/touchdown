@@ -234,6 +234,8 @@ pub struct App<W: Write> {
     copied: Option<Instant>,
     spent_before: f64,
     failed: Option<String>,
+    /// What the user asked for before any model was connected.
+    kept: Option<String>,
     pub quit: bool,
 }
 
@@ -273,6 +275,7 @@ impl<W: Write> App<W> {
             copied: None,
             spent_before: 0.0,
             failed: None,
+            kept: None,
             quit: false,
         }
     }
@@ -293,8 +296,11 @@ impl<W: Write> App<W> {
         self.jobs = Some(worker::spawn(self.router.clone(), o, self.cancel.clone(), self.tx.clone()));
         if let Some(f) = first {
             self.submit(f);
-            self.draw();
         }
+        if !self.router.has_model() && self.picker.is_none() {
+            self.pick_provider();
+        }
+        self.draw();
     }
 
     // ---- tabs -------------------------------------------------------------------------------
@@ -898,6 +904,7 @@ impl<W: Write> App<W> {
             Msg::Picture(Some(i), id, p) => self.within(i + 1, |a| a.news(Msg::Picture(None, id, p))),
             m => self.within(0, |a| a.news(m)),
         }
+        self.go_on();
     }
 
     fn news(&mut self, m: Msg) {
@@ -1314,10 +1321,25 @@ impl<W: Write> App<W> {
             self.v.queued.push(text);
             return;
         }
+        if !self.router.has_model() {
+            self.kept = Some(text);
+            return self.pick_provider();
+        }
         self.drop_crew();
         self.v.goal.begin();
         self.show_user(&text);
         self.send(Job::Turn(text), "Thinking");
+    }
+
+    /// A goal that was typed before there was a model starts once there is one, or goes back to the input.
+    fn go_on(&mut self) {
+        let free = self.v.busy.is_none() && self.picker.is_none() && self.form.is_none();
+        let Some(text) = self.kept.take_if(|_| free) else { return };
+        if self.router.has_model() {
+            self.submit(text);
+        } else if self.input.text.is_empty() {
+            self.input.set(&text);
+        }
     }
 
     fn command(&mut self, name: &str, args: &str) {
@@ -1659,9 +1681,11 @@ impl<W: Write> App<W> {
     fn pick_provider(&mut self) {
         let ready = self.router.connected();
         let home = self.router.home();
+        let new = !self.router.has_model();
         let about = |id: &str, about: &str| match connect::key_from_env(id) {
             Some((var, _)) => format!("key found in {var}"),
             None if ready.iter().any(|r| r == id) || home.key(id, None).is_some() => "connected".into(),
+            None if new && connect::is_running(id) => "running on this computer, free".into(),
             None => about.to_string(),
         };
         let line = |name: &str, about: String| format!("{name:<16} {}", dim(&about));
@@ -1669,16 +1693,22 @@ impl<W: Write> App<W> {
             .iter()
             .map(|(id, name, what, _)| (id.to_string(), line(name, about(id, what))))
             .collect();
-        all.extend(touchdown_models::web::SEARCH.iter().map(|(id, ..)| {
-            let what = if *id == "searxng" { "web search on your own server" } else { "web search" };
-            (id.to_string(), line(id, about(id, what)))
-        }));
+        // Searching comes later; without a model there is nothing to search for.
+        if !new {
+            all.extend(touchdown_models::web::SEARCH.iter().map(|(id, ..)| {
+                let what = if *id == "searxng" { "web search on your own server" } else { "web search" };
+                (id.to_string(), line(id, about(id, what)))
+            }));
+        }
         self.picker = Some(Picker { what: Pick::Provider, all, filter: String::new(), at: 0 });
     }
 
     fn login(&mut self, id: &str) {
         let login = Login { id: id.into(), url: None, key: None };
-        let left = connect::fields(&self.router, id);
+        let mut left = connect::fields(&self.router, id);
+        if !self.router.has_model() && connect::key_from_env(id).is_some() {
+            left.retain(|f| *f != Field::Key);
+        }
         let wrong = match connect::key_from_env(id).filter(|_| left.contains(&Field::Key)) {
             Some((var, _)) => format!("{var} is set in your shell and wins over a key saved here."),
             None => String::new(),
@@ -1758,6 +1788,17 @@ impl<W: Write> App<W> {
             Presets::default().slot(m.kind, &m.id).map(|(_, about)| (m.kind, m.id.clone(), about))
         });
         let Some((kind, id, about)) = media else {
+            // The first model is what the next session starts with too.
+            if !self.router.has_model() {
+                let saved = Config::load(self.router.home()).and_then(|mut c| {
+                    c.model = name.into();
+                    c.save(self.router.home())
+                });
+                if let Err(e) = saved {
+                    return self.say(&red(&clean(&e)));
+                }
+                self.router.config.write().unwrap().model = name.into();
+            }
             return self.send(Job::Model(name.into()), "Switching");
         };
         let set = |c: &mut Config| {
@@ -2203,6 +2244,10 @@ impl<W: Write> App<W> {
             cursor = (f.len() - 1, width(f.last().unwrap()));
             let place = format!("   {} of {}", (p.at + 1).min(shown.len()), shown.len());
             *f.last_mut().unwrap() += &dim(&place);
+            if matches!(p.what, Pick::Provider) && !self.router.has_model() {
+                let words = "Touchdown works with the model you choose. Your ChatGPT plan works, and models on this computer are free. Keys stay on this computer.";
+                f.extend(wrap(&dim(words), cols - 4).into_iter().map(|l| format!("  {l}")));
+            }
             if let Pick::Skill(found) = &p.what {
                 let from = format!(
                     "From {}. A skill tells the agent how to work, so add only what you trust.",
@@ -2299,6 +2344,9 @@ impl<W: Write> App<W> {
         }
         if self.crew_works() {
             return "Tell all agents something";
+        }
+        if !self.router.has_model() {
+            return "Type a goal, or /login to connect a model";
         }
         match (self.v.busy.is_some(), self.screen.is_empty(), self.v.ideas.is_empty()) {
             (true, ..) => "Add something while it works",
@@ -3011,6 +3059,52 @@ mod tests {
         assert!(each < Duration::from_millis(5), "{each:?} per key");
         b.app.handle(Msg::Term(Term::Resize(40, 20)));
         b.app.draw();
+    }
+
+    #[test]
+    fn a_new_user_starts_in_the_app_and_loses_nothing() {
+        let dir = Bed::folder("new");
+        let fake = Fake::new(vec![Reply::text("all fixed")]);
+        let nobody = touchdown_models::Provider { key: None, ..fake.provider() };
+        let router = Arc::new(Router::for_test(Home(dir.join("home")), Config::default(), nobody));
+        assert!(!router.has_model());
+        let (tx, rx) = mpsc::channel();
+        let out = Shared::default();
+        let mut app = App::new(out.clone(), (80, 34), router, Options::new(dir.join("app")), tx);
+        app.start(None);
+        let mut b = Bed { app, rx, out, term: vt100::Parser::new(size(34), size(80), 500), dir, fake };
+        b.until(|a| a.ready.is_some());
+        let s = b.see();
+        assert!(s.contains("What is the goal?") && s.contains("models on this computer are free"), "{s}");
+        assert!(s.contains("ChatGPT") && !s.contains("web search"), "{s}");
+        // Looking around first is fine. The goal waits, and Esc gives it back.
+        b.key(KeyCode::Esc);
+        assert!(b.see().contains("/login to connect a model"), "{}", b.see());
+        for _ in 0..2 {
+            b.write(if b.app.input.text.is_empty() { "fix the footer" } else { "" });
+            b.key(KeyCode::Enter);
+            assert!(b.app.picker.is_some() && b.app.v.busy.is_none(), "{}", b.see());
+            b.key(KeyCode::Esc);
+            assert_eq!(b.app.input.text, "fix the footer");
+        }
+        b.key(KeyCode::Enter);
+        b.write("other");
+        b.key(KeyCode::Enter);
+        let url = b.fake.url.clone();
+        b.write(&url);
+        b.key(KeyCode::Enter);
+        b.write("mine");
+        b.key(KeyCode::Enter);
+        b.until(|a| a.picker.is_some());
+        assert!(b.fake.chats().is_empty());
+        b.write("best");
+        b.key(KeyCode::Enter);
+        // Connected: the goal starts by itself, once, and the choice is kept for the next session.
+        b.until(|a| a.v.busy.is_none() && a.kept.is_none() && a.v.status.context_used > 0);
+        let s = b.see();
+        assert!(s.contains("fix the footer") && s.contains("all fixed"), "{s}");
+        assert_eq!(b.fake.chats().len(), 1);
+        assert_eq!(Config::load(&Home(b.dir.join("home"))).unwrap().model, "mine:t/best");
     }
 
     #[test]

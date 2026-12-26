@@ -167,6 +167,11 @@ impl Router {
     }
 
     /// Other providers that are ready to use.
+    /// Whether any model can be asked: TensorFactory picks one by itself, for the others the user chose one.
+    pub fn has_model(&self) -> bool {
+        crate::connect::is_other(&self.config.read().unwrap().model) || self.tensorfactory().key.is_some()
+    }
+
     pub fn connected(&self) -> Vec<String> {
         let mut ids: Vec<String> = self.config.read().unwrap().providers.keys().cloned().collect();
         ids.extend(
