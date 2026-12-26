@@ -99,6 +99,10 @@ fn ok() -> Res {
 
 fn start(raw: Vec<String>) -> Res {
     let mut a = Args::parse(raw)?;
+    // Editors sign in by adding `login` to the command that they know: `touchdown acp login`.
+    if a.words.len() > 1 && a.words[0] == "acp" && a.words[1] == "login" {
+        a.words.remove(0);
+    }
     if a.has("help") || a.words.first().is_some_and(|w| w == "help") {
         // `| head` closing the pipe is not an error worth a crash.
         let _ = std::io::stdout().write_all(HELP.as_bytes());

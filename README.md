@@ -37,7 +37,7 @@ The first time, choose a model provider: paste a key, sign in with your ChatGPT 
 
 ## What it can do
 
-- **Finish the job.** After each change it runs your project's tests. If something fails, it goes back and fixes it.
+- **Finish the job.** When it thinks it is done, it runs your project's tests. If something fails, it goes back, fixes it and tests again.
 - **Work on several things at once.** Ask for a job with separate parts and it starts an agent for each one. Every agent has its own tab, where you can watch it, correct it or stop it. The results are combined and tested together.
 - **Use any model.** TensorFactory, your ChatGPT plan, OpenAI, Anthropic, Google, OpenRouter, Ollama and [more](docs/models.md). You can switch in the middle of a conversation.
 - **Learn new skills.** Paste a GitHub link or an `npx skills add` line. The skill works right away, without a restart.
