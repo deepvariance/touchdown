@@ -4,6 +4,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## Unreleased
 
+## 0.4.1 - 2026-12-26
+
 - The first start opens the app itself, not a bare list of providers. You can look around, and type your goal before anything is connected: it starts by itself once a model is there
 - Ollama and LM Studio are shown as running when they are, and a key that is already in your shell is used without pasting it again
 

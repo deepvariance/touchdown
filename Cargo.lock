@@ -881,7 +881,7 @@ checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
 name = "touchdown-brain"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "ignore",
  "regex",
@@ -891,7 +891,7 @@ dependencies = [
 
 [[package]]
 name = "touchdown-cli"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "crossterm",
  "libc",
@@ -905,7 +905,7 @@ dependencies = [
 
 [[package]]
 name = "touchdown-core"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "ignore",
  "libc",
@@ -919,7 +919,7 @@ dependencies = [
 
 [[package]]
 name = "touchdown-models"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "ring",
  "serde",
@@ -929,7 +929,7 @@ dependencies = [
 
 [[package]]
 name = "touchdown-tui"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "crossterm",
  "image",

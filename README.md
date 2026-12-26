@@ -33,7 +33,7 @@ cd my-app
 touchdown
 ```
 
-The first time, pick a model provider and paste a key. Then type what you need, for example "sessions expire too early, find out why and fix it".
+The first time, choose a model provider: paste a key, sign in with your ChatGPT plan, or use a free model on your own computer with Ollama. Then type what you need, for example "sessions expire too early, find out why and fix it".
 
 ## What it can do
 
