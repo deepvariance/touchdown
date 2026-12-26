@@ -514,6 +514,14 @@ def add_rules(text):
     return text.rstrip() + "\n" + NO_WEB
 
 
+def boxed(agent, cmd, write):
+    """Other agents get the same limits from outside: no web, where the answers are, and no way to the hidden tests.
+    Inside the project they may do everything."""
+    if agent == "claude":
+        cmd = cmd[:cmd.index("--allowedTools")] + ["--allowedTools", "Bash", "Edit", "Write"]
+    return ["/usr/bin/sandbox-exec", "-p", profile(write, False) + f"(deny file-read* (subpath {json.dumps(str(CACHE / 'vault'))}))\n", *cmd]
+
+
 def run_one(task, n, o, port, prices):
     run = f"{o.agent}-{task.name}-{n}"
     place = CACHE / "runs" / f"{os.getpid()}-{hashlib.sha256(run.encode()).hexdigest()[:10]}"
@@ -534,6 +542,8 @@ def run_one(task, n, o, port, prices):
             cmd = [sys.executable, "-I", "-c", FAKE[o.fake], str(task.vault / "fix.patch.gz")]
         with short_tmp() as tmp:
             env["TMPDIR"] = tmp + "/"
+            if o.agent != "touchdown" and not o.fake:
+                cmd, env["HOME"] = boxed(o.agent, cmd, [place, pathlib.Path(tmp)]), str(home)
             code, out, err, secs = execute(cmd, work, env, o.timeout)
         b = dict(compare.bills.get(run) or {"calls": 0, "input": 0, "cached": 0, "output": 0, "model_seconds": 0, "ends": {}})
         changed = put_back(task, work)
