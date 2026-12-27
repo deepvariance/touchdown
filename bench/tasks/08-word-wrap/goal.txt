@@ -1,1 +1,1 @@
-wrap() breaks words that are longer than the width and should return an empty list for empty text. Fix it so the tests pass. Do not use any external libraries.
+wrap() leaves words that are longer than the width in one piece, so lines come out too long. Break such words at the width. Do not change the tests.
