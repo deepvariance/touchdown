@@ -1,0 +1,60 @@
+name: Home folders trial
+on:
+  push:
+    branches: [trial/home-folders]
+permissions:
+  contents: read
+jobs:
+  own:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false, fetch-depth: 20 }
+      - name: Sandbox
+        run: |
+          sudo apt-get update -q && sudo apt-get install -yq bubblewrap
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          bwrap --unshare-all --ro-bind / / true
+      - name: Build, and the tests without the change
+        run: |
+          rustup toolchain install stable --profile minimal
+          cp crates/core/src/caches.rs /tmp/new.rs
+          git show d9b7f00:crates/core/src/caches.rs > crates/core/src/caches.rs
+          cargo build --locked; cp target/debug/touchdown /tmp/before
+          cargo test --locked -p touchdown-core --test caches --no-fail-fast || true
+          cp /tmp/new.rs crates/core/src/caches.rs; git diff --stat
+      - name: With the change
+        run: |
+          cargo build --locked; cp target/debug/touchdown /tmp/after
+          cargo test --locked -p touchdown-core --test caches --no-fail-fast
+      - name: Our own project
+        run: |
+          set +e
+          W=$RUNNER_TEMP/w; mkdir -p "$W"; cd "$W"; export NO_COLOR=1
+          git config --global user.name t; git config --global user.email t@example.com
+          node --version
+          for v in 6 10; do mkdir pnpm$v; npm install --silent --prefix pnpm$v pnpm@$v; "pnpm$v/node_modules/.bin/pnpm" --version; done
+          mkdir -p tax/package; echo '{"name":"tax","version":"1.0.0"}' > tax/package/package.json; echo 'module.exports = 2' > tax/package/index.js
+          tar czf tax.tgz -C tax package
+          for v in 6 10; do
+            mkdir app$v; cd app$v; git init -q; cp ../tax.tgz .
+            echo '{"name":"app","version":"1.0.0","dependencies":{"tax":"file:tax.tgz"}}' > package.json; echo node_modules > .gitignore
+            HOME=$W/makes "$W/pnpm$v/node_modules/.bin/pnpm" install --silent; rm -rf node_modules; head -1 pnpm-lock.yaml
+            git add -A; git commit -qm one; cd ..
+          done
+          for t in before after; do for v in 6 10; do
+            h=$W/h; rm -rf "$h"; mkdir "$h"; cp ~/.gitconfig "$h"; cd "$W/app$v"
+            echo; echo "################ $t, pnpm $v installs in the sandbox on its first use"
+            HOME=$h /tmp/$t ref --check "$W/pnpm$v/node_modules/.bin/pnpm install --offline && node -e 'console.log(require(\"tax\"))'"; echo "EXIT $?"
+            (cd "$h"; find . -mindepth 1 -maxdepth 6 -not -path './.cache/*' -printf '%y %p\n' | sort | head -30)
+          done; done
+          mkdir "$W/plain"; cd "$W/plain"; git init -q; echo a > a; git add a; git commit -qm one
+          for t in before after; do for made in "" ".gradle" ".pnpm-store" ".local/share/pnpm"; do
+            h=$W/h; rm -rf "$h"; mkdir -p "$h/$made"; cp ~/.gitconfig "$h"
+            HOME=$h /tmp/$t ref --check true >/dev/null 2>&1
+            echo "--- $t, '$made' was there"; (cd "$h"; find . -mindepth 1 -not -path './.cache/*' -printf '%y %p\n' | sort)
+          done; done
+          exit 0
