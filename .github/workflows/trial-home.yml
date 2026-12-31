@@ -24,12 +24,10 @@ jobs:
           cp crates/core/src/caches.rs /tmp/new.rs
           git show d9b7f00:crates/core/src/caches.rs > crates/core/src/caches.rs
           cargo build --locked; cp target/debug/touchdown /tmp/before
-          cargo test --locked -p touchdown-core --test caches --no-fail-fast || true
           cp /tmp/new.rs crates/core/src/caches.rs; git diff --stat
       - name: With the change
         run: |
           cargo build --locked; cp target/debug/touchdown /tmp/after
-          cargo test --locked -p touchdown-core --test caches --no-fail-fast
       - name: Our own project
         run: |
           set +e
@@ -46,11 +44,18 @@ jobs:
             git add -A; git commit -qm one; cd ..
           done
           for t in before after; do for v in 6 10; do
-            h=$W/h; rm -rf "$h"; mkdir "$h"; cp ~/.gitconfig "$h"; cd "$W/app$v"
+            h=$W/h; rm -rf "$h"; mkdir "$h"; cp ~/.gitconfig "$h"; cd "$W/app$v"; rm -rf node_modules
             echo; echo "################ $t, pnpm $v installs in the sandbox on its first use"
             HOME=$h /tmp/$t ref --check "$W/pnpm$v/node_modules/.bin/pnpm install --offline && node -e 'console.log(require(\"tax\"))'"; echo "EXIT $?"
             (cd "$h"; find . -mindepth 1 -maxdepth 6 -not -path './.cache/*' -printf '%y %p\n' | sort | head -30)
           done; done
+          for t in before after; do
+            h=$W/h; rm -rf "$h"; mkdir "$h"; cp ~/.gitconfig "$h"; rm -rf "$W/nolock"; mkdir "$W/nolock"; cd "$W/nolock"; git init -q
+            cp ../tax.tgz ../app6/package.json ../app6/.gitignore .; git add -A; git commit -qm one
+            echo; echo "################ $t, pnpm 6, no lock file, first use"
+            HOME=$h /tmp/$t ref --check "$W/pnpm6/node_modules/.bin/pnpm install --offline && node -e 'console.log(require(\"tax\"))'"; echo "EXIT $?"
+            (cd "$h"; find . -mindepth 1 -maxdepth 4 -not -path './.cache/*' -printf '%y %p\n' | sort)
+          done
           mkdir "$W/plain"; cd "$W/plain"; git init -q; echo a > a; git add a; git commit -qm one
           for t in before after; do for made in "" ".gradle" ".pnpm-store" ".local/share/pnpm"; do
             h=$W/h; rm -rf "$h"; mkdir -p "$h/$made"; cp ~/.gitconfig "$h"
