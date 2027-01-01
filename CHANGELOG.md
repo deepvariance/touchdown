@@ -14,6 +14,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 - In the list of `touchdown login`, Ctrl+U clears the search, and other keys with Ctrl no longer type a letter. Thanks to @atharvmantri
 - `touchdown image`, `video`, `speak` and `music` with `-o` keep dots in the file name unless the ending is a media type such as `.png`, `.jpg`, `.jpeg` or `.mp4`, so `-o logo-1.5` saves `logo-1.5.png` instead of overwriting `logo-1.png`. Thanks to @nirvagold
 - The code map finds function definitions in R files, including `\(x)` functions and names with dots. Thanks to @atharvmantri
+- The code map finds namespaces and `def` forms in Clojure files (`.clj`, `.cljs`, `.cljc`), including the metadata before a name.
 
 ## 0.16.1 - 2027-01-01
 

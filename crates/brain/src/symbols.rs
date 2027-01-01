@@ -109,6 +109,15 @@ const RULES: &[Rules] = &[
         // follow on the same line. `\(x)` is short for `function(x)`.
         pattern: r"^([A-Za-z.][\w.]*)\s*(?:<-|=)\s*(?:function\s*\(|\\\()",
     },
+    Rules {
+        name: "Clojure",
+        extensions: &["clj", "cljs", "cljc"],
+        // A form at the start of a line names something when it is `ns` or one of the `def` family.
+        // `defmethod` adds to a name that is there already, so it is not listed, and `def` must be
+        // followed by a space, which it is not in `defn`, `defmethod` or `defrecord`. Metadata such as `^:private` or `^String` stands
+        // before the name and is not part of it. Names may hold signs such as `-`, `?`, `!` and `*`.
+        pattern: r"^\s*\(\s*ns\s+([A-Za-z_][\w.\-?!*+<>/]*)|^\s*\(\s*(?:defn-?|defmacro|defmulti|defrecord|defprotocol|deftype|defonce|defstruct|def)\s+(?:\^[^\s()\[\]{}]+\s+)*([A-Za-z_][\w\-?!*+<>]*)",
+    },
     Rules { name: "Zig", extensions: &["zig"], pattern: r"^\s*(?:pub\s+)?(?:fn|const|var)\s+([A-Za-z_]\w*)" },
     Rules {
         name: "GraphQL",
@@ -839,6 +848,55 @@ end
         assert_eq!(
             names("cart.ex", text),
             ["Shop.Priced", "price", "price", "Shop.Cart", "is_amount", "is_small", "twice", "count",]
+        );
+    }
+
+    #[test]
+    fn clojure() {
+        let text = r#"
+(ns shop.cart
+  (:require [clojure.string :as str]))
+
+;; (defn old-total [items])
+(def max-items 99)
+(def ^:private tax 1.2)
+
+(defn total
+  "Adds the prices. Calls (defn ...) nowhere."
+  [items]
+  (reduce + (map :price items)))
+
+(defn- half [n] (/ n 2))
+(defn ^String label [item] (:name item))
+(defn empty-cart? [cart] (empty? cart))
+(defmacro with-cart [& body] `(do ~@body))
+(defmulti price :kind)
+(defmethod price :book [_] 9)
+(defrecord Item [name price])
+(defprotocol Priced
+  (cost [this]))
+
+(let [add (fn [a b] (+ a b))]
+  (add 1 2))
+"#;
+        assert_eq!(language(Path::new("cart.clj")), Some("Clojure"));
+        assert_eq!(language(Path::new("cart.cljs")), Some("Clojure"));
+        assert_eq!(language(Path::new("cart.cljc")), Some("Clojure"));
+        assert_eq!(
+            names("cart.clj", text),
+            [
+                "shop.cart",
+                "max-items",
+                "tax",
+                "total",
+                "half",
+                "label",
+                "empty-cart?",
+                "with-cart",
+                "price",
+                "Item",
+                "Priced"
+            ]
         );
     }
 
