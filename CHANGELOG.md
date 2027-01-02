@@ -4,6 +4,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## Unreleased
 
+- Touchdown recognises the tests of Elm projects (an `elm.json` at the top, with a file ending in `.elm` under `tests`) and runs `node_modules/.bin/elm-test` when it exists, otherwise `elm-test`
 - Touchdown recognises the tests of Clojure projects with Leiningen (a file `project.clj` and at least one file ending in `_test.clj` or `_test.cljc` in `test` or a folder below it) and runs `lein test`. Thanks to @wadeio
 - The code map finds types, constants and functions in Gleam files. Thanks to @SuNeK9
 - Touchdown recognises the tests of Solidity projects (a `foundry.toml` with `.t.sol` files in `test`) and runs `forge test`. Thanks to @Siamkhan121

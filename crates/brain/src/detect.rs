@@ -44,7 +44,7 @@ pub fn is_only_a_folder(root: &Path) -> bool {
 pub fn says_project(names: &[String]) -> Option<bool> {
     let sure = "package.json cargo.toml go.mod pom.xml build.gradle build.gradle.kts package.swift mix.exs \
                 composer.json gemfile pubspec.yaml deno.json deno.jsonc build.zig gleam.toml shard.yml foundry.toml \
-                cmakelists.txt pyproject.toml setup.py setup.cfg requirements.txt";
+                elm.json cmakelists.txt pyproject.toml setup.py setup.cfg requirements.txt";
     let maybe = "makefile gnumakefile justfile .justfile taskfile.yml taskfile.yaml gradlew tox.ini pytest.ini \
                  .venv venv env stack.yaml cabal.project";
     let net = |n: &str| is_dotnet(n) || n.ends_with(".sln") || n.ends_with(".slnx");
@@ -144,6 +144,14 @@ fn near_check(root: &Path) -> Option<String> {
     }
     if has("shard.yml") && any_file(&root.join("spec"), 8, |n, _| n.ends_with("_spec.cr")) {
         return Some("crystal spec".into());
+    }
+    if has("elm.json") && any_file(&root.join("tests"), 8, |n, _| n.ends_with(".elm")) {
+        let command = if has("node_modules/.bin/elm-test") {
+            "node_modules/.bin/elm-test"
+        } else {
+            "elm-test"
+        };
+        return Some(command.into());
     }
     // Fortran with fpm: an `fpm.toml` at the top and a `.f90` or `.F90` test under `test`. Files in `src`, `app`
     // and downloaded packages under `build` are not tests, and a `test` in a Makefile or justfile goes first.

@@ -859,6 +859,40 @@ fn detects_leiningen() {
 }
 
 #[test]
+fn detects_elm() {
+    let t = temp("elm");
+    let cases: &[(&[&str], Option<&str>)] = &[
+        (&["elm.json", "tests/Main.elm"], Some("elm-test")),
+        (&["elm.json", "tests/unit/Main.elm"], Some("elm-test")),
+        (&["elm.json", "tests/Main.elm", "node_modules/.bin/elm-test"], Some("node_modules/.bin/elm-test")),
+        // Without `elm.json` or a test under `tests`, the answer stays as today.
+        (&["tests/Main.elm"], None),
+        (&["elm.json", "src/Main.elm"], None),
+        (&["elm.json", "tests/helper.txt"], None),
+        // A `test` in a Makefile, justfile or package.json still goes first.
+        (&["elm.json", "tests/Main.elm", "Makefile"], Some("make test")),
+        (&["elm.json", "tests/Main.elm", "justfile"], Some("just test")),
+        (&["elm.json", "tests/Main.elm", "package.json"], Some("npm test")),
+        (&["elm.json", "tests/Main.elm", "package.json"], Some("elm-test")),
+    ];
+    for (i, (files, want)) in cases.iter().enumerate() {
+        let p = t.join(format!("p{i}"));
+        for f in *files {
+            fs::create_dir_all(p.join(f).parent().unwrap()).unwrap();
+            let text = match (*f, i) {
+                ("Makefile", _) => "test:\n\telm-test\n",
+                ("justfile", _) => "test:\n    elm-test\n",
+                ("package.json", 8) => r#"{"scripts":{"test":"elm-test"}}"#,
+                ("package.json", _) => "{}",
+                _ => "",
+            };
+            fs::write(p.join(f), text).unwrap();
+        }
+        assert_eq!(check_command(&p).as_deref(), *want, "{files:?}");
+    }
+}
+
+#[test]
 fn detects_lua() {
     let t = temp("lua");
     let cases: &[(&[&str], Option<&str>)] = &[

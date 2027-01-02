@@ -212,7 +212,7 @@ If whoever reads the output goes away, as in `touchdown run "..." | head`, the w
 
 ## The check
 
-After the agent edits code, Touchdown runs your project's check command and sends any failure back to the model. It finds the command by itself for Rust, Go, Node, Python, Swift, Elixir, Java, .NET, Ruby, Crystal, Clojure with Leiningen, Dart, Flutter, PHP, Deno, CMake with a configured `build` folder, Haskell, Gleam, Solidity with Foundry, Zig, Scala with sbt, Perl, Nim, OCaml, Lua with busted, Fortran with fpm, shell scripts with Bats, `just test`, `task test` and `make test`. If there are no tests, it runs the build or type check where it knows one, and says only that it builds. For Ruby, Crystal, PHP and others without tests, nothing is checked until you set a command:
+After the agent edits code, Touchdown runs your project's check command and sends any failure back to the model. It finds the command by itself for Rust, Go, Node, Python, Swift, Elixir, Java, .NET, Ruby, Crystal, Elm, Clojure with Leiningen, Dart, Flutter, PHP, Deno, CMake with a configured `build` folder, Haskell, Gleam, Solidity with Foundry, Zig, Scala with sbt, Perl, Nim, OCaml, Lua with busted, Fortran with fpm, shell scripts with Bats, `just test`, `task test` and `make test`. If there are no tests, it runs the build or type check where it knows one, and says only that it builds. For Ruby, Crystal, PHP and others without tests, nothing is checked until you set a command:
 
 ```sh
 touchdown check "npm test && npm run lint"
