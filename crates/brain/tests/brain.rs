@@ -819,6 +819,37 @@ fn detects_lua() {
 }
 
 #[test]
+fn detects_leiningen() {
+    let t = temp("leiningen");
+    let cases: &[(&[&str], Option<&str>)] = &[
+        (&["project.clj", "test/shop/a_test.clj"], Some("lein test")),
+        (&["project.clj", "test/nested/a_test.cljc"], Some("lein test")),
+        // A helper file is no test, and ClojureScript tests belong to another tool.
+        (&["project.clj", "test/shop/helper.clj"], None),
+        (&["project.clj", "test/shop/a_test.cljs"], None),
+        // Both the project file and a test are needed; `deps.edn` alone is not Leiningen.
+        (&["test/shop/a_test.clj"], None),
+        (&["deps.edn", "test/shop/a_test.clj"], None),
+        // A `test` in a Makefile or justfile still goes first.
+        (&["project.clj", "test/shop/a_test.clj", "Makefile"], Some("make test")),
+        (&["project.clj", "test/shop/a_test.clj", "justfile"], Some("just test")),
+    ];
+    for (i, (files, want)) in cases.iter().enumerate() {
+        let p = t.join(format!("p{i}"));
+        for f in *files {
+            fs::create_dir_all(p.join(f).parent().unwrap()).unwrap();
+            let text = match *f {
+                "Makefile" => "test:\n\tlein test\n",
+                "justfile" => "test:\n    lein test\n",
+                _ => "",
+            };
+            fs::write(p.join(f), text).unwrap();
+        }
+        assert_eq!(check_command(&p).as_deref(), *want, "{files:?}");
+    }
+}
+
+#[test]
 fn detects_nim() {
     let t = temp("nim");
     // (files, text of the .nimble file, expected check)

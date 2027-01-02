@@ -145,6 +145,12 @@ fn near_check(root: &Path) -> Option<String> {
     if has("shard.yml") && any_file(&root.join("spec"), 8, |n, _| n.ends_with("_spec.cr")) {
         return Some("crystal spec".into());
     }
+    // Leiningen: a `project.clj` at the top and a Clojure test under `test`. ClojureScript tests (`_test.cljs`) do
+    // not count. A `deps.edn` alone is not Leiningen, and a `test` in a Makefile or justfile goes first.
+    let clojure_test = |n: &str| n.ends_with("_test.clj") || n.ends_with("_test.cljc");
+    if has("project.clj") && any_file(&root.join("test"), 8, |n, _| clojure_test(n)) {
+        return Some("lein test".into());
+    }
     // Busted runs the `_spec.lua` files under `spec`, and a `.busted` file or a `.rockspec` beside it says that
     // the project uses it. A rockspec in a folder of its own says nothing about these tests.
     let rockspec = fs::read_dir(root).is_ok_and(|entries| {
